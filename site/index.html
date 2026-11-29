@@ -156,7 +156,7 @@ function normalize(p){
   const d=(p.daten&&typeof p.daten=='object')?p.daten:{};
   if(p.typ=='kreisel'){d.players=d.players||[];d.mode=d.mode||2;d.days=d.days||[];d.lanes=d.lanes||0}
   if(isSM(p.typ)){d.players=d.players||[];d.days=d.days||[];d.lanes=d.lanes||0;d.rounds=d.rounds||3}
-  if(p.typ=='supermelee2')d.freigabe=d.freigabe||0;
+  if(p.typ=='supermelee2'){d.freigabe=d.freigabe||0;d.ergebnis_frei=!!d.ergebnis_frei}
   p.daten=d;return d;
 }
 async function route(){
@@ -227,7 +227,7 @@ async function pull(){
   sub();
 }
 setInterval(()=>{if(R.v=='proj'&&P&&!canEdit()&&!document.hidden)pull()},20000);
-setInterval(()=>{if(R.v=='mel'&&M&&M.zugang&&!document.hidden)loadMel()},7000);
+setInterval(()=>{if(R.v=='mel'&&M&&!document.hidden)loadMel()},7000);
 setInterval(()=>{if(R.v=='proj'&&P&&P.typ=='supermelee2'&&canEdit()&&tab=='d'&&!document.hidden)refEin()},6000);
 
 /* ---------- Turnierlogik (Kreisel) ---------- */
@@ -549,7 +549,7 @@ function smDraw(){
     });
     rounds.push({r,groups:best.groups,f:Math.round(best.f*100)/100,v:best.v,t:tries});
   }
-  S.days=[{n:1,st:1,lanes:S.lanes,rounds}];S.freigabe=0;
+  S.days=[{n:1,st:1,lanes:S.lanes,rounds}];if(P.typ=='supermelee2'){S.freigabe=0;S.ergebnis_frei=false;delete S.rangliste}
   tab='d';render();
 }
 function smStats(days){
@@ -584,6 +584,13 @@ function updRes(){
   if($('stag'))$('stag').textContent=ok?'abgeschlossen':'läuft';
   if($('delday'))$('delday').hidden=ok;
   if($('finw'))$('finw').hidden=ok;
+  if(P.typ=='supermelee2'){
+    if(S.ergebnis_frei){
+      if(ok)smSnap();
+      else{S.ergebnis_frei=false;delete S.rangliste;flash('Die Rangliste ist nicht mehr freigegeben, weil nicht mehr alle Ergebnisse eingetragen sind.')}
+    }
+    updErg();
+  }
   queue();
 }
 function vSMplayers(){
@@ -627,7 +634,7 @@ function vSMday(){
 function vSMinfo(){
   let h='<div class="card"><h2>So läuft das Turnier</h2><ul><li>Ein Supermêlée ist in sich abgeschlossen: Es wird einmal ausgelost und ist beendet, sobald alle Runden gespielt und eingetragen sind.</li><li>Vor jeder Runde werden alle Mitspielenden neu gemischt, bis zu 10 Versuche. Für jeden Versuch gilt ein Wiederholungsfaktor: wie oft gleiche Mitspieler oder gleiche Gegner aus früheren Runden wieder zusammenkommen, im Schnitt je Paarung. 0 heißt: nichts wiederholt. Genommen wird der Versuch mit dem kleinsten Faktor, bei 0 wird sofort aufgehört. Die Bahnen werden zufällig verteilt.</li><li>Gruppen: Der Rest der Spielerzahl durch 4 bestimmt Dublette (2 gegen 2), Fünfer (2 gegen 3) oder Triplette (3 gegen 3). Es braucht mindestens 4 Spieler, genau 7 gehen nicht auf.</li><li>Es werden so viele Dubletten wie möglich gebildet. Fünfer oder Tripletten entstehen nur, wenn die Spielerzahl es erfordert oder die Bahnen nicht für mehr Gruppen reichen. Jede Gruppe belegt eine Bahn. Reicht es auch dann nicht, ist die Auslosung gesperrt.</li></ul></div>'
    +'<div class="card"><h2>Wertung</h2><ul><li>Pro Begegnung werden beide Ergebnisse eingetragen. Wer mehr Punkte hat, gewinnt.</li><li>Die Platzierung ordnet nach Siegen, danach nach Punktedifferenz (erzielte minus kassierte Punkte).</li><li>Ein Turnier kann gelöscht und neu ausgelost werden, solange es nicht abgeschlossen ist.</li></ul></div>';
-  if(P.typ=='supermelee2')h+='<div class="card"><h2>Eingabe durch Teilnehmer</h2><ul><li>Du erzeugst einen Turniercode und gibst den Link weiter. Wer Link und Code hat, kann Ergebnisse eintragen.</li><li>Teilnehmer sehen nur die Runde, die du freigegeben hast. Spätere Runden und die Rangliste bekommen sie gar nicht zu sehen, auch nicht über die Seitenquelle.</li><li>Teilnehmer tragen pro Bahn ein Ergebnis ein, jeder darf. Eine neue Eingabe überschreibt die alte.</li><li>Eine Eingabe ist nur ein Vorschlag. Mit „Übernehmen“ wird sie zum Ergebnis. Danach können Teilnehmer das Ergebnis dieser Bahn nicht mehr ändern. Du kannst Ergebnisse jederzeit selbst eintragen oder korrigieren.</li><li>Mit „Neuen Code erzeugen“ verliert der alte Code sofort seine Gültigkeit.</li></ul></div>';
+  if(P.typ=='supermelee2')h+='<div class="card"><h2>Eingabe durch Teilnehmer</h2><ul><li>Du erzeugst einen Turniercode und gibst den Link weiter. Wer Link und Code hat, kann Ergebnisse eintragen.</li><li>Teilnehmer sehen nur die Runde, die du freigegeben hast. Spätere Runden und die Rangliste bekommen sie gar nicht zu sehen, auch nicht über die Seitenquelle.</li><li>Teilnehmer tragen pro Bahn ein Ergebnis ein, jeder darf. Eine neue Eingabe überschreibt die alte.</li><li>Eine Eingabe ist nur ein Vorschlag. Mit „Übernehmen“ wird sie zum Ergebnis. Danach können Teilnehmer das Ergebnis dieser Bahn nicht mehr ändern. Du kannst Ergebnisse jederzeit selbst eintragen oder korrigieren.</li><li>Mit „Neuen Code erzeugen“ verliert der alte Code sofort seine Gültigkeit.</li><li>Ist das Turnier abgeschlossen, kannst du die Gesamtrangliste für alle freigeben. Sie ist dann für jeden mit dem Teilnehmer-Link sichtbar, auch ohne Turniercode, und lässt sich wieder zurücknehmen.</li></ul></div>';
   if(canEdit())h+='<div class="card"><h2>Daten</h2><div class="bar"><button class="b" id="reset">'+lbl('reset','Spieler und Turnier löschen')+'</button></div></div>';
   return h;
 }
@@ -640,6 +647,12 @@ function smClick(t){
     render();return;
   }
   if(t.dataset.fr){const n=S.days.length?S.days[0].rounds.length:0;S.freigabe=Math.max(0,Math.min(n,(S.freigabe||0)+(+t.dataset.fr)));render();return}
+  if(t.id=='erg'){
+    const d=smCur();if(!d||!smDone(d))return;
+    if(!confirm2('erg','Gibt die Gesamtrangliste für jeden mit dem Link frei, auch ohne Turniercode. Tippe zur Bestätigung noch einmal.'))return;
+    S.ergebnis_frei=true;smSnap();render();return;
+  }
+  if(t.id=='ergoff'){S.ergebnis_frei=false;delete S.rangliste;render();return}
   if(t.id=='sm2code'){
     if(sm2code&&!confirm2('sm2code','Der alte Code gilt danach nicht mehr. Tippe zur Bestätigung noch einmal.'))return;
     const c=newCode();
@@ -674,7 +687,7 @@ async function refEin(){
 }
 function sm2Reset(){
   if(!P||P.typ!='supermelee2')return;
-  S.freigabe=0;EIN=[];
+  S.freigabe=0;S.ergebnis_frei=false;delete S.rangliste;EIN=[];
   rest('sm2_eintraege?projekt_id=eq.'+P.id,{method:'DELETE'}).catch(()=>{});
 }
 function updEin(){
@@ -690,6 +703,20 @@ function updEin(){
     const ea=$('eina-'+ri);if(ea)ea.innerHTML=open>1?'<div class="bar"><button class="b pri" data-ua="'+ri+'">Alle '+open+' Eingaben übernehmen</button></div>':'';
   });
 }
+function smSnap(){
+  const d=S.days[0];if(!d)return;
+  const ids=new Set();d.rounds.forEach(r=>r.groups.forEach(g=>g.a.concat(g.b).forEach(i=>ids.add(i))));
+  S.rangliste=smStats([d]).filter(x=>ids.has(x.id)).map(x=>({n:nm(x.id),sp:x.sp,w:x.w,pl:x.pl,mi:x.mi}));
+}
+function ergHtml(){
+  const d=smCur();if(!d)return '';
+  let h='<hr style="border:0;border-top:1px solid var(--line);margin:12px 0"><p class="sub"><b>Ergebnis veröffentlichen</b></p>';
+  if(S.ergebnis_frei)h+='<div class="warn">Die Gesamtrangliste ist für alle sichtbar: jeder mit dem Teilnehmer-Link, auch ohne Turniercode.</div><div class="bar"><button class="b" id="ergoff">Freigabe zurücknehmen</button></div>';
+  else if(smDone(d))h+='<p class="sub">Das Turnier ist abgeschlossen. Du kannst die Gesamtrangliste jetzt für alle freigeben. Jeder mit dem Teilnehmer-Link sieht sie dann, auch ohne Turniercode.</p><div class="bar"><button class="b pri" id="erg">'+lbl('erg','Rangliste für alle freigeben')+'</button></div>';
+  else h+='<p class="sub">Sobald alle Ergebnisse eingetragen sind, kannst du die Gesamtrangliste für alle freigeben.</p>';
+  return h;
+}
+function updErg(){const e=$('ergbox');if(e)e.innerHTML=ergHtml()}
 function sm2Card(){
   const d=smCur(),fr=S.freigabe||0,n=d?d.rounds.length:0;
   const base=location.origin+location.pathname+'#/m/'+encodeURIComponent(V.slug)+'/'+encodeURIComponent(P.slug);
@@ -703,32 +730,41 @@ function sm2Card(){
     if(fr&&miss.length)h+='<div class="warn">In Runde '+fr+' fehlen noch bestätigte Ergebnisse: Bahn '+miss.join(', ')+'.</div>';
     if(!fr)h+='<div class="warn">Noch ist keine Runde freigegeben. Tippe auf +, damit Teilnehmer Runde 1 sehen.</div>';
   }
-  return h+'</div>';
+  return h+'<div id="ergbox">'+ergHtml()+'</div></div>';
 }
 async function loadMel(force){
   try{
     const m=await rpc('sm2_teilnehmer',{vslug:R.vs,pslug:R.ps,vcode:codeOf(melKey())||null});
     if(!m)return;
     if(!m.zugang&&m.falsch)setCode(melKey(),null);
+    if(!m.zugang&&M&&!M.zugang)m.falsch=M.falsch;
     const s=JSON.stringify(m);
     if(s===melLast&&!force)return;
     const a=document.activeElement;
-    if(!force&&a&&a.classList&&a.classList.contains('ms'))return;
+    if(!force&&a&&a.classList&&(a.classList.contains('ms')||a.id=='mc'))return;
     if(M&&M.runde&&m.runde&&M.runde.r!==m.runde.r)draft={};
     if(!m.runde)draft={};
     M=m;melLast=s;render();
   }catch(e){}
 }
+function melRang(r){
+  if(!r||!r.length)return '';
+  return '<div class="card"><h2>Gesamtrangliste</h2><div class="scroll"><table><tr><th>Platz</th><th>Name</th><th>Spiele</th><th>Siege</th><th>Punkte</th><th>Diff.</th></tr>'+r.map((x,i)=>'<tr><td>'+(i+1)+'</td><td>'+esc(x.n)+'</td><td>'+esc(x.sp)+'</td><td>'+esc(x.w)+'</td><td>'+esc(x.pl)+' : '+esc(x.mi)+'</td><td>'+esc(sgn(x.pl-x.mi))+'</td></tr>').join('')+'</table></div></div>';
+}
 function vMel(){
   if(!M)return '';
   let h='<h1>'+esc(M.name)+'</h1><p class="sub">'+esc(M.verein)+'</p>';
+  const rang=melRang(M.rangliste);
   if(!M.zugang){
+    h+=rang;
+    if(rang&&M.keincode)return h;
     h+='<div class="card"><h2>Turniercode</h2>';
     if(M.keincode)h+='<div class="warn">Für dieses Turnier ist die Eingabe noch nicht eingerichtet. Bitte frag beim Spielleiter nach.</div>';
     else h+='<p class="sub">Gib den Turniercode ein, den du vom Spielleiter bekommen hast.</p>'+(M.falsch?'<div class="warn">Der Code stimmt nicht oder wurde geändert.</div>':'')+'<div class="bar"><input type="text" id="mc" placeholder="Turniercode" autocomplete="off" autocapitalize="off"><button class="b pri" data-a="mcs">Öffnen</button></div>';
     return h+'</div>';
   }
-  if(!M.runde)return h+'<div class="card"><h2>Bitte warten</h2><p class="sub">Es ist noch keine Runde freigegeben. Diese Seite aktualisiert sich von selbst, sobald es weitergeht.</p></div>';
+  h+=rang;
+  if(!M.runde)return rang?h:h+'<div class="card"><h2>Bitte warten</h2><p class="sub">Es ist noch keine Runde freigegeben. Diese Seite aktualisiert sich von selbst, sobald es weitergeht.</p></div>';
   h+='<div class="card"><h2>Runde '+M.runde.r+' von '+M.runden+'</h2><p class="sub">Trage das Ergebnis deiner Bahn ein. Es zählt, sobald der Spielleiter es bestätigt hat. Hat sich jemand vertippt, einfach neu eintragen.</p></div>';
   M.runde.groups.forEach(g=>{
     const dv=draft[g.bahn],c=g.ein||{};
