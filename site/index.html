@@ -78,10 +78,11 @@ input[type=number].sc{flex:none;width:3.6rem;text-align:center;padding:10px 4px}
 <main id="app"></main>
 <script>
 const SB='https://ixopqbbnpoqkxqrzykoi.supabase.co',AK='sb_publishable_YCD9dSvUS37YvcyrvduwlQ_0vEWWrNn',SKEY='boule.sess';
-const PT={0:-8,1:-2,2:2,3:8},ST=['','erstellt','geprüft','eingespielt'],TYP={kreisel:'Kreisel',supermelee:'Supermêlée'};
+const PT={0:-8,1:-2,2:2,3:8},ST=['','erstellt','geprüft','eingespielt'],TYP={kreisel:'Kreisel',supermelee:'Supermêlée',supermelee2:'Supermêlée 2'},isSM=t=>t=='supermelee'||t=='supermelee2';
 let sess=null,roles={super:false,vereine:[]},R={v:'home'},V=null,P=null,S=null,list=[],projs=[],admins=[];
 let dayN=null,tab='p',net='',err='',pend='',timer=null,last='',rev=null,arm={k:null},back='#/',lastEmail='',pwFlow='';
 let gate=null,shown=null,codes={};
+let M=null,draft={},EIN=[],sm2code=null,melLast='';
 try{sess=JSON.parse(localStorage.getItem(SKEY)||'null')}catch(e){}
 try{codes=JSON.parse(localStorage.getItem('boule.codes')||'{}')||{}}catch(e){}
 const codeOf=s=>codes[s]||'';
@@ -147,27 +148,35 @@ function parse(){
   let p=[];try{p=location.hash.replace(/^#\/?/,'').split('/').filter(Boolean).map(decodeURIComponent)}catch(e){}
   if(p[0]=='login')return{v:'login'};
   if(p[0]=='konto')return{v:'konto'};
+  if(p[0]=='m'&&p[1]&&p[2])return{v:'mel',vs:p[1],ps:p[2]};
   if(p[0]=='v'&&p[1]){if(p[2]=='p'&&p[3])return{v:'proj',vs:p[1],ps:p[3]};return{v:'verein',vs:p[1]}}
   return{v:'home'};
 }
 function normalize(p){
   const d=(p.daten&&typeof p.daten=='object')?p.daten:{};
   if(p.typ=='kreisel'){d.players=d.players||[];d.mode=d.mode||2;d.days=d.days||[];d.lanes=d.lanes||0}
-  if(p.typ=='supermelee'){d.players=d.players||[];d.days=d.days||[];d.lanes=d.lanes||0;d.rounds=d.rounds||3}
+  if(isSM(p.typ)){d.players=d.players||[];d.days=d.days||[];d.lanes=d.lanes||0;d.rounds=d.rounds||3}
+  if(p.typ=='supermelee2')d.freigabe=d.freigabe||0;
   p.daten=d;return d;
 }
 async function route(){
   const mc=location.hash.match(/^([^?]*)\?c=([^&]*)/);
   if(mc){
-    try{const sl=decodeURIComponent(mc[1]).replace(/^#\/?/,'').split('/');if(sl[0]=='v'&&sl[1])setCode(sl[1],decodeURIComponent(mc[2]))}catch(e){}
+    try{const sl=decodeURIComponent(mc[1]).replace(/^#\/?/,'').split('/');if(sl[0]=='v'&&sl[1])setCode(sl[1],decodeURIComponent(mc[2]));else if(sl[0]=='m'&&sl[1]&&sl[2])setCode('m:'+sl[1]+'/'+sl[2],decodeURIComponent(mc[2]))}catch(e){}
     history.replaceState(null,'',location.pathname+location.search+mc[1]);
   }
-  R=parse();V=null;P=null;S=null;gate=null;err='';arm={k:null};tab='p';dayN=null;clearTimeout(timer);net='ok';
+  R=parse();V=null;P=null;S=null;gate=null;M=null;draft={};EIN=[];sm2code=null;melLast='';let redir='';err='';arm={k:null};tab='p';dayN=null;clearTimeout(timer);net='ok';
   if(!(R.v=='verein'&&shown&&shown.slug==R.vs))shown=null;
   if(R.v=='login'&&sess){history.replaceState(null,'',location.pathname+location.search+'#/');R=parse()}
   $('app').innerHTML=head()+'<p class="sub">Lädt …</p>';
   try{
     if(R.v=='home')list=(await rpc('vereine_liste'))||[];
+    else if(R.v=='mel'){
+      M=await rpc('sm2_teilnehmer',{vslug:R.vs,pslug:R.ps,vcode:codeOf(melKey())||null});
+      if(!M)throw new Error('Turnier nicht gefunden.');
+      if(!M.zugang&&M.falsch)setCode(melKey(),null);
+      melLast=JSON.stringify(M);
+    }
     else if(R.v=='verein'||R.v=='proj'){
       const vr=await rpc('verein_laden',{vslug:R.vs,vcode:codeOf(R.vs)||null});
       if(!vr)throw new Error('Verein nicht gefunden.');
@@ -181,10 +190,15 @@ async function route(){
           P=await rpc('projekt_laden',{vslug:R.vs,pslug:R.ps,vcode:codeOf(R.vs)||null});
           if(!P)throw new Error('Projekt nicht gefunden.');
           S=normalize(P);rev=P.updated_at;last=JSON.stringify(S);
+          if(P.typ=='supermelee2'){
+            if(!canEdit())redir='#/m/'+encodeURIComponent(R.vs)+'/'+encodeURIComponent(R.ps);
+            else await loadSm2();
+          }
         }
       }
     }
   }catch(e){err=e.message;V=V||null}
+  if(redir){go(redir);return}
   render();
   if(pend){flash(pend);pend=''}
 }
@@ -213,6 +227,8 @@ async function pull(){
   sub();
 }
 setInterval(()=>{if(R.v=='proj'&&P&&!canEdit()&&!document.hidden)pull()},20000);
+setInterval(()=>{if(R.v=='mel'&&M&&M.zugang&&!document.hidden)loadMel()},7000);
+setInterval(()=>{if(R.v=='proj'&&P&&P.typ=='supermelee2'&&canEdit()&&tab=='d'&&!document.hidden)refEin()},6000);
 
 /* ---------- Turnierlogik (Kreisel) ---------- */
 const nm=id=>{const p=S.players.find(p=>p.id===id);return p?p.name:'?'};
@@ -309,6 +325,44 @@ function post(d){
   d.st=3;
 }
 
+/* Import eines Kreisel-Spielstands (z. B. aus Excel übernommen) */
+function checkImport(j){
+  const isId=x=>Number.isFinite(x),ids=new Set();
+  if(!j||typeof j!='object'||j.format!='boule-kreisel-v1')return 'Das ist keine Importdatei für den Kreisel.';
+  if(j.mode!==1&&j.mode!==2)return 'Der Modus in der Datei ist ungültig.';
+  if(!Array.isArray(j.players)||!j.players.length)return 'Die Datei enthält keine Spieler.';
+  if(!Array.isArray(j.days))return 'Die Datei enthält keine Spieltage.';
+  const names=new Set();
+  for(const p of j.players){
+    if(!p||!isId(p.id)||typeof p.name!='string'||!p.name.trim()||!Number.isInteger(p.pts)||typeof p.on!='boolean'||!p.h||typeof p.h!='object')return 'Ein Spieler in der Datei ist fehlerhaft.';
+    if(ids.has(p.id)||names.has(p.name.toLowerCase()))return 'Ein Spieler kommt doppelt vor: '+p.name;
+    ids.add(p.id);names.add(p.name.toLowerCase());
+  }
+  const dn=new Set();
+  for(const d of j.days){
+    if(!d||!Number.isInteger(d.n)||dn.has(d.n)||(d.mode!==1&&d.mode!==2)||d.st!==3||!Array.isArray(d.groups))return 'Ein Spieltag in der Datei ist fehlerhaft.';
+    dn.add(d.n);
+    for(const g of d.groups){
+      if(!g||!Array.isArray(g.ids)||!Array.isArray(g.m)||g.ids.some(i=>!ids.has(i)))return 'Eine Gruppe in Spieltag '+d.n+' ist fehlerhaft.';
+      for(const m of g.m)if(!m||!Array.isArray(m.a)||!Array.isArray(m.b)||m.a.concat(m.b).some(i=>!ids.has(i))||(m.w!=='a'&&m.w!=='b'))return 'Eine Begegnung in Spieltag '+d.n+' ist fehlerhaft oder ohne Ergebnis.';
+    }
+  }
+  return '';
+}
+function importFile(inp){
+  const f=inp.files&&inp.files[0];
+  if(!f||!P||P.typ!='kreisel'||!canEdit()||S.players.length||S.days.length)return;
+  f.text().then(txt=>{
+    let j;try{j=JSON.parse(txt)}catch(e){flash('Die Datei ist keine gültige JSON-Datei.');inp.value='';return}
+    const bad=checkImport(j);
+    if(bad){flash(bad);inp.value='';return}
+    S.players=j.players.map(p=>({id:p.id,name:p.name.trim(),pts:p.pts,on:p.on,h:p.h}));
+    S.days=j.days.map(d=>({n:d.n,mode:d.mode,st:3,lanes:0,groups:d.groups.map(g=>({k:g.ids.length,ids:g.ids,m:g.m.map(m=>({a:m.a,b:m.b,r:m.r||0,bye:!!m.bye,w:m.w}))}))}));
+    S.mode=j.mode;tab='p';render();
+    flash(S.players.length+' Spieler und '+S.days.length+' Spieltage übernommen. Bitte noch die Bahnen einstellen.');
+  });
+}
+
 /* ---------- Ansichten ---------- */
 function head(){
   const role=roles.super?'Superadministrator':roles.vereine.length?'Projektadministrator':'Konto';
@@ -328,7 +382,7 @@ function vHome(){
   return h;
 }
 function srcBar(){
-  const sm=projs.filter(p=>p.typ=='supermelee');
+  const sm=projs.filter(p=>isSM(p.typ));
   if(!sm.length)return '';
   return '<div class="bar" id="srcbar" hidden><label for="nsrc">Spieler übernehmen aus</label><select id="nsrc"><option value="">niemandem (leer starten)</option>'+sm.map(p=>'<option value="'+p.id+'">'+esc(p.name)+'</option>').join('')+'</select></div>';
 }
@@ -349,7 +403,7 @@ function vVerein(){
   let h='<h1>'+esc(V.name)+'</h1><h2>Projekte</h2>';
   if(!projs.length)h+='<div class="card"><p class="sub">Noch keine Projekte.</p></div>';
   projs.forEach(p=>{h+='<div class="card row2"><a class="grow" href="#/v/'+esc(V.slug)+'/p/'+esc(p.slug)+'">'+esc(p.name)+'<span class="tag">'+esc(TYP[p.typ]||p.typ)+'</span></a>'+(ed?'<button class="b" data-a="delp" data-id="'+p.id+'">'+lbl('p'+p.id,'Löschen')+'</button>':'')+'</div>'});
-  if(ed)h+='<div class="card"><h2>Neues Projekt</h2><div class="bar"><input type="text" id="np" placeholder="Name des Projekts" autocomplete="off"></div><div class="bar"><select id="nt" aria-label="Art"><option value="kreisel">Kreisel</option><option value="supermelee">Supermêlée</option></select><button class="b pri" data-a="addp">Anlegen</button></div>'+srcBar()+'</div>';
+  if(ed)h+='<div class="card"><h2>Neues Projekt</h2><div class="bar"><input type="text" id="np" placeholder="Name des Projekts" autocomplete="off"></div><div class="bar"><select id="nt" aria-label="Art"><option value="kreisel">Kreisel</option><option value="supermelee">Supermêlée</option><option value="supermelee2">Supermêlée 2 (Teilnehmer tragen selbst ein)</option></select><button class="b pri" data-a="addp">Anlegen</button></div>'+srcBar()+'</div>';
   if(ed)h+=zugangCard();
   if(roles.super){
     h+='<div class="card"><h2>Projektadministratoren</h2>';
@@ -368,8 +422,8 @@ function vKonto(){
 }
 function vProj(){
   const t=(k,n)=>'<button role="tab" data-t="'+k+'" aria-selected="'+(tab==k)+'">'+n+'</button>';
-  if(P.typ!='kreisel'&&P.typ!='supermelee')return '<h1>'+esc(P.name)+'</h1><div class="card"><p class="sub">Unbekannte Art: '+esc(P.typ)+'.</p></div>';
-  const sm=P.typ=='supermelee';
+  if(P.typ!='kreisel'&&!isSM(P.typ))return '<h1>'+esc(P.name)+'</h1><div class="card"><p class="sub">Unbekannte Art: '+esc(P.typ)+'.</p></div>';
+  const sm=isSM(P.typ);
   return '<h1>'+esc(P.name)+'</h1><p class="sub" id="sub"></p><nav class="tabs" role="tablist">'+t('p','Spieler')+t('d',sm?'Turnier':'Spieltag')+t('i','Mehr')+'</nav>'+(tab=='p'?(sm?vSMplayers():vPlayers()):tab=='d'?(sm?vSMday():vDay()):(sm?vSMinfo():vInfo()));
 }
 function vPlayers(){
@@ -422,13 +476,14 @@ function vDay(){
 function vInfo(){
   let h='<div class="card"><h2>So wird gewertet</h2><ul><li>Gruppen werden nach Gesamtpunkten gebildet, bei Gleichstand entscheidet das Los.</li><li>Ein Spieltag kann gelöscht werden, solange er noch nicht in die Gesamtwertung eingespielt ist.</li><li>Pro Spieler zählen die Siege: 3 Siege = +8, 2 = +2, 1 = −2, 0 = −8 Punkte.</li><li>Gruppengrößen: Der Rest der Spielerzahl durch 4 bestimmt Vierer-, Fünfer-, Sechser- oder Dreiergruppen. Bei Dublette mit genau 7 Spielern gibt es Vierer plus Dreier.</li></ul></div>'
    +'<div class="card"><h2>Paarungen</h2><ul><li>Es gibt immer 3 Runden. Dublette: Vierer 2 gegen 2, Fünfer 2 gegen 3, Sechser 3 gegen 3, Partner wechseln jede Runde.</li><li>Tête: Vierer und Sechser spielen jeder gegen jeden in drei Runden, bei Fünfern und Dreiern setzt pro Runde einer aus.</li><li>Ein Freilos zählt als Sieg.</li><li>Bahnen: In jeder Runde belegt jede Begegnung eine Bahn. Dublette braucht eine Bahn je Gruppe, Tête eine Bahn je zwei Spieler. Reichen bei Dublette die Bahnen nicht, werden Vierer zu Sechsergruppen zusammengelegt.</li></ul></div>';
+  if(canEdit()&&!S.players.length&&!S.days.length)h+='<div class="card"><h2>Spielstand importieren</h2><p class="sub">Für eine Turnierserie, die bisher in Excel lief: Wähle die vorbereitete Importdatei (.json). Das geht nur, solange das Projekt noch leer ist.</p><div class="bar"><input type="file" id="imp" accept=".json,application/json" aria-label="Importdatei wählen"></div></div>';
   if(canEdit())h+='<div class="card"><h2>Daten</h2><div class="bar"><button class="b" id="reset">'+lbl('reset','Spieler und Spieltage löschen')+'</button></div></div>';
   return h;
 }
 function sub(){
   const e=$('sub');if(!e||!S||!S.players)return;
   const d=cur();
-  e.textContent=S.players.length+' Spieler'+(d?(P.typ=='supermelee'?' · Turnier '+(smDone(d)?'abgeschlossen':'läuft'):' · Spieltag '+d.n+' ('+ST[d.st]+')'):'')+' · '+(canEdit()?'Bearbeiten':'Ansicht')+(net=='save'?' · speichert …':net.startsWith('err')?' · Fehler: '+net.slice(4):'');
+  e.textContent=S.players.length+' Spieler'+(d?(isSM(P.typ)?' · Turnier '+(smDone(d)?'abgeschlossen':'läuft'):' · Spieltag '+d.n+' ('+ST[d.st]+')'):'')+' · '+(canEdit()?'Bearbeiten':'Ansicht')+(net=='save'?' · speichert …':net.startsWith('err')?' · Fehler: '+net.slice(4):'');
 }
 function render(){
   let body;
@@ -438,9 +493,10 @@ function render(){
   else if(R.v=='verein')body=vVerein();
   else if(R.v=='proj')body=vProj();
   else if(R.v=='login')body=vLogin();
+  else if(R.v=='mel')body=vMel();
   else body=vKonto();
   $('app').innerHTML=head()+crumb()+'<div class="warn" id="msg" hidden></div>'+body;
-  if(R.v=='proj'&&!err&&P){sub();if(canEdit())queue()}
+  if(R.v=='proj'&&!err&&P){sub();if(canEdit())queue();if(P.typ=='supermelee2'&&tab=='d'&&canEdit())updEin()}
 }
 
 /* ---------- Supermêlée ---------- */
@@ -493,7 +549,7 @@ function smDraw(){
     });
     rounds.push({r,groups:best.groups,f:Math.round(best.f*100)/100,v:best.v,t:tries});
   }
-  S.days=[{n:1,st:1,lanes:S.lanes,rounds}];
+  S.days=[{n:1,st:1,lanes:S.lanes,rounds}];S.freigabe=0;
   tab='d';render();
 }
 function smStats(days){
@@ -548,17 +604,18 @@ function vSMplayers(){
 }
 function vSMday(){
   const d=sel();
-  if(!d)return'<div class="card"><p class="sub">Noch nicht ausgelost.</p></div>';
-  const ed=canEdit(),ok=smDone(d);
-  let h='<div class="card"><h2>'+d.rounds.length+' Runden'+(d.lanes?' · '+d.lanes+' Bahnen':'')+'</h2><span class="tag" id="stag" style="margin-left:0">'+(ok?'abgeschlossen':'läuft')+'</span></div>';
+  const ed=canEdit(),sm2e=ed&&P.typ=='supermelee2';
+  if(!d)return (sm2e?sm2Card():'')+'<div class="card"><p class="sub">Noch nicht ausgelost.</p></div>';
+  const ok=smDone(d);
+  let h=(sm2e?sm2Card():'')+'<div class="card"><h2>'+d.rounds.length+' Runden'+(d.lanes?' · '+d.lanes+' Bahnen':'')+'</h2><span class="tag" id="stag" style="margin-left:0">'+(ok?'abgeschlossen':'läuft')+'</span></div>';
   const inp=(ri,gi,s,v)=>!ed?'<span class="scv">'+(v==null?'–':v)+'</span>':'<input type="number" class="sc" inputmode="numeric" min="0" max="99" data-r="'+ri+'" data-g="'+gi+'" data-s="'+s+'" value="'+(v==null?'':v)+'" aria-label="Punkte">';
   h+='<details class="card"><summary><b>Was bedeutet der Wiederholungsfaktor?</b></summary><ul><li>Er zeigt, wie sehr eine Runde Paarungen aus früheren Runden wiederholt, im Schnitt je Paarung der Runde.</li><li>Gezählt wird, wie oft zwei Spieler schon zusammen im Team standen oder schon gegeneinander gespielt haben.</li><li><b>0</b> heißt: Alle Mitspieler und Gegner sind neu. <b>0,5</b> heißt: im Schnitt kam jede zweite Paarung schon einmal vor. Über 1 heißt: Paarungen kamen im Schnitt mehrfach vor.</li><li>Jede Runde wurde bis zu 10 Mal gemischt. Angezeigt wird der Faktor der Mischung, die genommen wurde, also der niedrigste aller Versuche.</li><li>Bei wenigen Spielern oder vielen Runden gibt es gar nicht genug verschiedene Konstellationen, dann bleibt der Faktor über 0.</li></ul></details>';
   d.rounds.forEach((rd,ri)=>{
-    h+='<div class="card"><h2>Runde '+rd.r+'</h2>'+(rd.f!=null?'<p class="sub">Wiederholungsfaktor: <b>'+String(rd.f).replace('.',',')+'</b>'+(ri?(rd.f===0?' (nichts wiederholt)':'')+' · bester von '+rd.t+(rd.t==1?' Versuch':' Versuchen')+' (Versuch '+rd.v+')':' (erste Runde, noch nichts zu wiederholen)')+'</p>':'');
+    h+='<div class="card"><h2>Runde '+rd.r+(P.typ=='supermelee2'&&rd.r===S.freigabe?'<span class="tag">für Teilnehmer sichtbar</span>':'')+'</h2>'+(rd.f!=null?'<p class="sub">Wiederholungsfaktor: <b>'+String(rd.f).replace('.',',')+'</b>'+(ri?(rd.f===0?' (nichts wiederholt)':'')+' · bester von '+rd.t+(rd.t==1?' Versuch':' Versuchen')+' (Versuch '+rd.v+')':' (erste Runde, noch nichts zu wiederholen)')+'</p>':'');
     rd.groups.forEach((g,gi)=>{
-      h+='<p class="rh">Bahn '+g.bahn+' · '+smName[g.k]+'</p><div class="smatch"><div>'+team(g.a)+'</div><div class="scs">'+inp(ri,gi,'a',g.sa)+'<span>:</span>'+inp(ri,gi,'b',g.sb)+'</div><div class="r">'+team(g.b)+'</div></div>';
+      h+='<p class="rh">Bahn '+g.bahn+' · '+smName[g.k]+'</p><div class="smatch"><div>'+team(g.a)+'</div><div class="scs">'+inp(ri,gi,'a',g.sa)+'<span>:</span>'+inp(ri,gi,'b',g.sb)+'</div><div class="r">'+team(g.b)+'</div></div>'+(sm2e?'<div class="ein" id="ein-'+ri+'-'+gi+'"></div>':'');
     });
-    h+='</div>';
+    h+=(sm2e?'<div id="eina-'+ri+'"></div>':'')+'</div>';
   });
   h+='<div class="card"><h2 id="standh">'+(ok?'Endergebnis':'Zwischenstand')+'</h2><div id="stand">'+smTable(d)+'</div>';
   if(ed){
@@ -570,10 +627,25 @@ function vSMday(){
 function vSMinfo(){
   let h='<div class="card"><h2>So läuft das Turnier</h2><ul><li>Ein Supermêlée ist in sich abgeschlossen: Es wird einmal ausgelost und ist beendet, sobald alle Runden gespielt und eingetragen sind.</li><li>Vor jeder Runde werden alle Mitspielenden neu gemischt, bis zu 10 Versuche. Für jeden Versuch gilt ein Wiederholungsfaktor: wie oft gleiche Mitspieler oder gleiche Gegner aus früheren Runden wieder zusammenkommen, im Schnitt je Paarung. 0 heißt: nichts wiederholt. Genommen wird der Versuch mit dem kleinsten Faktor, bei 0 wird sofort aufgehört. Die Bahnen werden zufällig verteilt.</li><li>Gruppen: Der Rest der Spielerzahl durch 4 bestimmt Dublette (2 gegen 2), Fünfer (2 gegen 3) oder Triplette (3 gegen 3). Es braucht mindestens 4 Spieler, genau 7 gehen nicht auf.</li><li>Es werden so viele Dubletten wie möglich gebildet. Fünfer oder Tripletten entstehen nur, wenn die Spielerzahl es erfordert oder die Bahnen nicht für mehr Gruppen reichen. Jede Gruppe belegt eine Bahn. Reicht es auch dann nicht, ist die Auslosung gesperrt.</li></ul></div>'
    +'<div class="card"><h2>Wertung</h2><ul><li>Pro Begegnung werden beide Ergebnisse eingetragen. Wer mehr Punkte hat, gewinnt.</li><li>Die Platzierung ordnet nach Siegen, danach nach Punktedifferenz (erzielte minus kassierte Punkte).</li><li>Ein Turnier kann gelöscht und neu ausgelost werden, solange es nicht abgeschlossen ist.</li></ul></div>';
+  if(P.typ=='supermelee2')h+='<div class="card"><h2>Eingabe durch Teilnehmer</h2><ul><li>Du erzeugst einen Turniercode und gibst den Link weiter. Wer Link und Code hat, kann Ergebnisse eintragen.</li><li>Teilnehmer sehen nur die Runde, die du freigegeben hast. Spätere Runden und die Rangliste bekommen sie gar nicht zu sehen, auch nicht über die Seitenquelle.</li><li>Teilnehmer tragen pro Bahn ein Ergebnis ein, jeder darf. Eine neue Eingabe überschreibt die alte.</li><li>Eine Eingabe ist nur ein Vorschlag. Mit „Übernehmen“ wird sie zum Ergebnis. Danach können Teilnehmer das Ergebnis dieser Bahn nicht mehr ändern. Du kannst Ergebnisse jederzeit selbst eintragen oder korrigieren.</li><li>Mit „Neuen Code erzeugen“ verliert der alte Code sofort seine Gültigkeit.</li></ul></div>';
   if(canEdit())h+='<div class="card"><h2>Daten</h2><div class="bar"><button class="b" id="reset">'+lbl('reset','Spieler und Turnier löschen')+'</button></div></div>';
   return h;
 }
 function smClick(t){
+  if(t.dataset.ue||t.dataset.ua){
+    const d=S.days[0];if(!d)return;
+    const take=(ri,gi)=>{const rd=d.rounds[ri],g=rd&&rd.groups[gi],e=g&&EIN.find(x=>x.runde==rd.r&&x.bahn==g.bahn);if(e&&!smOk(g)){g.sa=e.sa;g.sb=e.sb}};
+    if(t.dataset.ue){const [ri,gi]=t.dataset.ue.split('-').map(Number);take(ri,gi)}
+    else{const ri=+t.dataset.ua;d.rounds[ri].groups.forEach((g,gi)=>take(ri,gi))}
+    render();return;
+  }
+  if(t.dataset.fr){const n=S.days.length?S.days[0].rounds.length:0;S.freigabe=Math.max(0,Math.min(n,(S.freigabe||0)+(+t.dataset.fr)));render();return}
+  if(t.id=='sm2code'){
+    if(sm2code&&!confirm2('sm2code','Der alte Code gilt danach nicht mehr. Tippe zur Bestätigung noch einmal.'))return;
+    const c=newCode();
+    rpc('sm2_code_setzen',{pid:P.id,neuer:c}).then(()=>{sm2code=c;render()}).catch(x=>flash(msgOf(x)));
+    return;
+  }
   if(t.id=='add'){const i=$('nn'),v=(i.value||'').trim();if(v&&!S.players.some(p=>p.name.toLowerCase()==v.toLowerCase()))S.players.push({id:Date.now()+Math.floor(Math.random()*1000),name:v,on:true});render();return}
   if(t.dataset.l){S.lanes=Math.max(0,Math.min(99,(S.lanes||0)+(+t.dataset.l)));updSM();return}
   if(t.dataset.rr){S.rounds=Math.max(1,Math.min(9,(S.rounds||3)+(+t.dataset.rr)));updSM();return}
@@ -582,9 +654,96 @@ function smClick(t){
   if(t.id=='delday'){
     const d=smCur();if(!d||smDone(d))return;
     if(!confirm2('day','Löscht das Turnier mit allen eingetragenen Ergebnissen. Tippe zur Bestätigung noch einmal.'))return;
-    S.days=[];tab='p';render();return;
+    S.days=[];sm2Reset();tab='p';render();return;
   }
-  if(t.id=='reset'){if(!confirm2('reset','Löscht alle Spieler und das Turnier dieses Projekts. Tippe zur Bestätigung noch einmal.'))return;S.players=[];S.days=[];tab='p';render()}
+  if(t.id=='reset'){if(!confirm2('reset','Löscht alle Spieler und das Turnier dieses Projekts. Tippe zur Bestätigung noch einmal.'))return;S.players=[];S.days=[];sm2Reset();tab='p';render()}
+}
+
+/* ---------- Supermêlée 2: Eingabe durch Teilnehmer ---------- */
+const newCode=()=>{const al='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',b=crypto.getRandomValues(new Uint8Array(8)),c=Array.from(b).map(x=>al[x%32]).join('');return c.slice(0,4)+'-'+c.slice(4)};
+const melKey=()=>'m:'+R.vs+'/'+R.ps;
+async function loadSm2(){
+  try{sm2code=await rpc('sm2_code_lesen',{pid:P.id})}catch(e){sm2code=null}
+  try{EIN=(await rest('sm2_eintraege?select=runde,bahn,sa,sb&projekt_id=eq.'+P.id))||[]}catch(e){EIN=[]}
+}
+async function refEin(){
+  try{
+    const e=(await rest('sm2_eintraege?select=runde,bahn,sa,sb&projekt_id=eq.'+P.id))||[];
+    if(JSON.stringify(e)!==JSON.stringify(EIN)){EIN=e;updEin()}
+  }catch(x){}
+}
+function sm2Reset(){
+  if(!P||P.typ!='supermelee2')return;
+  S.freigabe=0;EIN=[];
+  rest('sm2_eintraege?projekt_id=eq.'+P.id,{method:'DELETE'}).catch(()=>{});
+}
+function updEin(){
+  if(!P||P.typ!='supermelee2'||!canEdit()||!S.days.length)return;
+  S.days[0].rounds.forEach((rd,ri)=>{
+    let open=0;
+    rd.groups.forEach((g,gi)=>{
+      const el=$('ein-'+ri+'-'+gi);if(!el)return;
+      const e=EIN.find(x=>x.runde==rd.r&&x.bahn==g.bahn);
+      if(e&&!smOk(g)){open++;el.innerHTML='<div class="bar"><span class="sub">Eingabe der Teilnehmer: <b>'+e.sa+' : '+e.sb+'</b></span><button class="b" data-ue="'+ri+'-'+gi+'">Übernehmen</button></div>'}
+      else el.innerHTML=(e&&smOk(g)&&(e.sa!=g.sa||e.sb!=g.sb))?'<p class="sub">Die Teilnehmer hatten '+e.sa+' : '+e.sb+' eingetragen.</p>':'';
+    });
+    const ea=$('eina-'+ri);if(ea)ea.innerHTML=open>1?'<div class="bar"><button class="b pri" data-ua="'+ri+'">Alle '+open+' Eingaben übernehmen</button></div>':'';
+  });
+}
+function sm2Card(){
+  const d=smCur(),fr=S.freigabe||0,n=d?d.rounds.length:0;
+  const base=location.origin+location.pathname+'#/m/'+encodeURIComponent(V.slug)+'/'+encodeURIComponent(P.slug);
+  let h='<div class="card"><h2>Teilnehmer-Eingabe</h2><p class="sub">Teilnehmer öffnen den Link, geben den Turniercode ein und tragen die Ergebnisse der freigegebenen Runde selbst ein. Spätere Runden und die Rangliste sehen nur Admins. Eingaben gelten erst, wenn du sie übernimmst.</p>';
+  if(sm2code)h+='<div class="warn"><b>Turniercode: '+esc(sm2code)+'</b><br>Link für Teilnehmer: '+esc(base)+'<br>Link mit Code: '+esc(base+'?c='+encodeURIComponent(sm2code))+'</div>';
+  else h+='<div class="warn">Es gibt noch keinen Turniercode. Ohne Code kann niemand eintragen.</div>';
+  h+='<div class="bar"><button class="b" id="sm2code">'+(sm2code?lbl('sm2code','Neuen Code erzeugen'):'Code erzeugen')+'</button></div>';
+  if(d){
+    h+='<div class="bar"><span>Für Teilnehmer sichtbar</span><span class="stepper"><button class="b" id="frminus" data-fr="-1" aria-label="Eine Runde zurück"'+(fr<=0?' disabled':'')+'>−</button><b id="frv" aria-live="polite">'+(fr?'Runde '+fr:'keine')+'</b><button class="b" id="frplus" data-fr="1" aria-label="Nächste Runde freigeben"'+(fr>=n?' disabled':'')+'>+</button></span></div>';
+    const rd=fr?d.rounds[fr-1]:null,miss=rd?rd.groups.filter(g=>!smOk(g)).map(g=>g.bahn):[];
+    if(fr&&miss.length)h+='<div class="warn">In Runde '+fr+' fehlen noch bestätigte Ergebnisse: Bahn '+miss.join(', ')+'.</div>';
+    if(!fr)h+='<div class="warn">Noch ist keine Runde freigegeben. Tippe auf +, damit Teilnehmer Runde 1 sehen.</div>';
+  }
+  return h+'</div>';
+}
+async function loadMel(force){
+  try{
+    const m=await rpc('sm2_teilnehmer',{vslug:R.vs,pslug:R.ps,vcode:codeOf(melKey())||null});
+    if(!m)return;
+    if(!m.zugang&&m.falsch)setCode(melKey(),null);
+    const s=JSON.stringify(m);
+    if(s===melLast&&!force)return;
+    const a=document.activeElement;
+    if(!force&&a&&a.classList&&a.classList.contains('ms'))return;
+    if(M&&M.runde&&m.runde&&M.runde.r!==m.runde.r)draft={};
+    if(!m.runde)draft={};
+    M=m;melLast=s;render();
+  }catch(e){}
+}
+function vMel(){
+  if(!M)return '';
+  let h='<h1>'+esc(M.name)+'</h1><p class="sub">'+esc(M.verein)+'</p>';
+  if(!M.zugang){
+    h+='<div class="card"><h2>Turniercode</h2>';
+    if(M.keincode)h+='<div class="warn">Für dieses Turnier ist die Eingabe noch nicht eingerichtet. Bitte frag beim Spielleiter nach.</div>';
+    else h+='<p class="sub">Gib den Turniercode ein, den du vom Spielleiter bekommen hast.</p>'+(M.falsch?'<div class="warn">Der Code stimmt nicht oder wurde geändert.</div>':'')+'<div class="bar"><input type="text" id="mc" placeholder="Turniercode" autocomplete="off" autocapitalize="off"><button class="b pri" data-a="mcs">Öffnen</button></div>';
+    return h+'</div>';
+  }
+  if(!M.runde)return h+'<div class="card"><h2>Bitte warten</h2><p class="sub">Es ist noch keine Runde freigegeben. Diese Seite aktualisiert sich von selbst, sobald es weitergeht.</p></div>';
+  h+='<div class="card"><h2>Runde '+M.runde.r+' von '+M.runden+'</h2><p class="sub">Trage das Ergebnis deiner Bahn ein. Es zählt, sobald der Spielleiter es bestätigt hat. Hat sich jemand vertippt, einfach neu eintragen.</p></div>';
+  M.runde.groups.forEach(g=>{
+    const dv=draft[g.bahn],c=g.ein||{};
+    const va=dv?dv.a:(c.sa==null?'':c.sa),vb=dv?dv.b:(c.sb==null?'':c.sb);
+    const mid=g.fest?'<span class="scv">'+g.fest.sa+'</span><span>:</span><span class="scv">'+g.fest.sb+'</span>'
+      :'<input type="number" class="sc ms" inputmode="numeric" min="0" max="99" data-b="'+g.bahn+'" data-s="a" value="'+esc(va)+'" aria-label="Punkte links"><span>:</span><input type="number" class="sc ms" inputmode="numeric" min="0" max="99" data-b="'+g.bahn+'" data-s="b" value="'+esc(vb)+'" aria-label="Punkte rechts">';
+    h+='<div class="card"><h2>Bahn '+g.bahn+'</h2><div class="smatch"><div>'+g.a.map(x=>esc(x)).join(' + ')+'</div><div class="scs">'+mid+'</div><div class="r">'+g.b.map(x=>esc(x)).join(' + ')+'</div></div>';
+    if(g.fest)h+='<p class="sub"><span class="tag" style="margin-left:0">bestätigt</span> Dieses Ergebnis ist verbucht.</p>';
+    else{
+      h+='<p class="sub">'+(g.ein?'Eingetragen: <b>'+g.ein.sa+' : '+g.ein.sb+'</b>, wartet auf Bestätigung.':'Noch kein Ergebnis eingetragen.')+'</p>';
+      h+='<div class="bar"><button class="b pri" data-a="me" data-b="'+g.bahn+'">Eintragen</button></div>';
+    }
+    h+='</div>';
+  });
+  return h;
 }
 
 /* ---------- Aktionen ---------- */
@@ -617,6 +776,19 @@ async function act(a,t){
   if(a=='sc'){
     const c=val('vc');if(!c){flash('Bitte den Code eingeben.');return}
     setCode(R.vs,c);await route();return;
+  }
+  if(a=='mcs'){
+    const c=val('mc');if(!c){flash('Bitte den Code eingeben.');return}
+    setCode(melKey(),c);await route();return;
+  }
+  if(a=='me'){
+    const b=t.dataset.b,qa=document.querySelector('.ms[data-b="'+b+'"][data-s="a"]'),qb=document.querySelector('.ms[data-b="'+b+'"][data-s="b"]');
+    const sa=qa&&qa.value.trim()!==''?Number(qa.value):NaN,sb=qb&&qb.value.trim()!==''?Number(qb.value):NaN;
+    if(!Number.isInteger(sa)||!Number.isInteger(sb)||sa<0||sb<0||sa>99||sb>99){flash('Bitte beide Ergebnisse als Zahl von 0 bis 99 eintragen.');return}
+    if(sa===sb){flash('Ein Unentschieden gibt es nicht.');return}
+    try{await rpc('sm2_eintragen',{vslug:R.vs,pslug:R.ps,vcode:codeOf(melKey())||null,bahn:+b,sa,sb})}
+    catch(x){await loadMel(true);flash(msgOf(x));return}
+    delete draft[b];await loadMel(true);flash('Bahn '+b+': '+sa+' : '+sb+' eingetragen. Der Spielleiter bestätigt das Ergebnis.');return;
   }
   if(a=='gc'){
     const al='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',b=crypto.getRandomValues(new Uint8Array(8)),c=Array.from(b).map(x=>al[x%32]).join('');
@@ -654,12 +826,12 @@ async function act(a,t){
     const name=val('np'),typ=val('nt')||'kreisel';
     if(!name){flash('Bitte einen Namen eingeben.');return}
     let pl=[];
-    if(typ=='supermelee'&&val('nsrc')){
+    if(isSM(typ)&&val('nsrc')){
       const q=await rest('projekte?select=daten&id=eq.'+encodeURIComponent(val('nsrc'))+'&verein_id=eq.'+V.id);
       const old=(q&&q[0]&&q[0].daten&&q[0].daten.players)||[],t0=Date.now();
       pl=old.map((p,i)=>({id:t0+i,name:p.name,on:true}));
     }
-    const j=await rest('projekte',{method:'POST',headers:{Prefer:'return=representation'},body:JSON.stringify({verein_id:V.id,name,slug:slug(name),typ,daten:typ=='kreisel'?{players:[],mode:2,days:[]}:{players:pl,lanes:0,rounds:3,days:[]}})});
+    const j=await rest('projekte',{method:'POST',headers:{Prefer:'return=representation'},body:JSON.stringify({verein_id:V.id,name,slug:slug(name),typ,daten:typ=='kreisel'?{players:[],mode:2,days:[]}:Object.assign({players:pl,lanes:0,rounds:3,days:[]},typ=='supermelee2'?{freigabe:0}:{})})});
     if(!j||!j.length)throw new Error('Anlegen nicht erlaubt.');
     await route();return;
   }
@@ -689,7 +861,7 @@ document.addEventListener('click',async e=>{
   if(t.dataset.a){try{await act(t.dataset.a,t)}catch(x){flash(msgOf(x))}return}
   if(t.dataset.t){tab=t.dataset.t;render();return}
   if(R.v!='proj'||!P||!canEdit())return;
-  if(P.typ=='supermelee'){smClick(t);return}
+  if(isSM(P.typ)){smClick(t);return}
   if(P.typ!='kreisel')return;
   if(t.id=='add'){const i=$('nn'),v=(i.value||'').trim();if(v&&!S.players.some(p=>p.name.toLowerCase()==v.toLowerCase()))S.players.push({id:Date.now()+Math.floor(Math.random()*1000),name:v,pts:0,on:true,h:{}});render();return}
   if(t.dataset.l){S.lanes=Math.max(0,Math.min(99,(S.lanes||0)+(+t.dataset.l)));updLanes();return}
@@ -712,10 +884,10 @@ document.addEventListener('click',async e=>{
   if(t.id=='post'){post(cur());tab='p';render();return}
   if(t.id=='reset'){if(!confirm2('reset','Löscht alle Spieler und Spieltage dieses Projekts. Tippe zur Bestätigung noch einmal.'))return;S.players=[];S.mode=2;S.days=[];tab='p';render()}
 });
-document.addEventListener('change',e=>{const t=e.target;if(t.id=='nt'){const b=$('srcbar');if(b)b.hidden=t.value!='supermelee';return}if(t.id=='dsel'){dayN=+t.value;render();return}if(R.v=='proj'&&canEdit()&&t.dataset&&t.dataset.id){const p=S.players.find(p=>p.id==t.dataset.id);if(p){p.on=t.checked;P.typ=='supermelee'?updSM():updLanes()}}});
+document.addEventListener('change',e=>{const t=e.target;if(t.id=='imp'){importFile(t);return}if(t.id=='nt'){const b=$('srcbar');if(b)b.hidden=!isSM(t.value);return}if(t.id=='dsel'){dayN=+t.value;render();return}if(R.v=='proj'&&canEdit()&&t.dataset&&t.dataset.id){const p=S.players.find(p=>p.id==t.dataset.id);if(p){p.on=t.checked;isSM(P.typ)?updSM():updLanes()}}});
 document.addEventListener('input',e=>{
   const t=e.target;
-  if(!t.classList||!t.classList.contains('sc')||R.v!='proj'||!P||P.typ!='supermelee'||!canEdit())return;
+  if(!t.classList||!t.classList.contains('sc')||R.v!='proj'||!P||!isSM(P.typ)||!canEdit())return;
   const d=sel();if(!d)return;
   const g=d.rounds[+t.dataset.r].groups[+t.dataset.g];
   let v=String(t.value).trim()===''?null:Math.floor(+t.value);
@@ -724,12 +896,18 @@ document.addEventListener('input',e=>{
   if(v===null){if(String(t.value).trim()!=='')t.value=''}else if(String(v)!==String(t.value))t.value=String(v);
   updRes();
 });
+document.addEventListener('input',e=>{
+  const t=e.target;
+  if(R.v!='mel'||!t.classList||!t.classList.contains('ms'))return;
+  const b=t.dataset.b,qa=document.querySelector('.ms[data-b="'+b+'"][data-s="a"]'),qb=document.querySelector('.ms[data-b="'+b+'"][data-s="b"]');
+  if(qa&&qb)draft[b]={a:qa.value,b:qb.value};
+});
 document.addEventListener('keydown',e=>{
   if(e.key!='Enter')return;
-  const m={nn:'add',nv:null,np:null,ae:null,pw:null,em:null,p2:null,vc:null,zc:null};
+  const m={nn:'add',nv:null,np:null,ae:null,pw:null,em:null,p2:null,vc:null,zc:null,mc:null};
   const id=e.target.id;if(!(id in m))return;
   if(id=='nn'){$('add').click();return}
-  const q={nv:'addv',np:'addp',ae:'adda',pw:'li',em:'li',p2:'sp',vc:'sc',zc:'setc'}[id];
+  const q={nv:'addv',np:'addp',ae:'adda',pw:'li',em:'li',p2:'sp',vc:'sc',zc:'setc',mc:'mcs'}[id];
   const b=document.querySelector('[data-a="'+q+'"]');if(b)b.click();
 });
 window.addEventListener('hashchange',route);
