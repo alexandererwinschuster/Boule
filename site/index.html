@@ -198,7 +198,7 @@ async function route(){
       }
     }
   }catch(e){err=e.message;V=V||null}
-  if(redir){go(redir);return}
+  if(redir){history.replaceState(null,'',location.pathname+location.search+redir);return route()}
   render();
   if(pend){flash(pend);pend=''}
 }
@@ -370,6 +370,7 @@ function head(){
     +(sess?'<p class="sub who">'+esc(sess.email)+' · '+role+' · <a href="#/konto">Passwort ändern</a></p>':'');
 }
 function crumb(){
+  if(R.v=='mel'&&M)return '<div class="crumb"><a href="#/">Vereine</a> › <a href="#/v/'+esc(encodeURIComponent(R.vs))+'">'+esc(M.verein)+'</a> › '+esc(M.name)+'</div>';
   if(R.v=='verein'&&V)return '<div class="crumb"><a href="#/">Vereine</a> › '+esc(V.name)+'</div>';
   if(R.v=='proj'&&V&&P)return '<div class="crumb"><a href="#/">Vereine</a> › <a href="#/v/'+esc(V.slug)+'">'+esc(V.name)+'</a> › '+esc(P.name)+'</div>';
   return '';
@@ -515,41 +516,61 @@ function smInfo(n,L,sz,d){
   if(!sz)return (L?'Zu wenige Bahnen: ':'Bitte stelle die Bahnen ein: ')+'Für '+n+' Spieler braucht es mindestens '+Math.ceil(n/6)+' Bahnen.';
   return 'Aufteilung je Runde: '+smDescr(sz)+' · '+sz.length+' von '+L+' Bahnen belegt.'+(sz.length<baseSizes(n,2).length?' Wegen der Bahnen werden mehr Tripletten (3 gegen 3) gebildet.':'');
 }
-/* Mischen: pro Runde bis zu 10 Versuche. Wiederholungsfaktor = Summe, wie oft die neuen Paarungen
+/* Mischen: pro Runde bis zu 20 Versuche. Wiederholungsfaktor = Summe, wie oft die neuen Paarungen
    (gleiche Mitspieler bzw. gleiche Gegner) in früheren Runden schon vorkamen, geteilt durch die Zahl aller Paarungen der Runde.
    0 = nichts wiederholt. Genommen wird der Versuch mit dem kleinsten Faktor. */
-const SM_TRIES=10,pk=(x,y)=>x<y?x+'-'+y:y+'-'+x;
+const SM_TRIES=20,LANE_W=0.5,pk=(x,y)=>x<y?x+'-'+y:y+'-'+x;
+/* Bahnen mitlosen: Jede Gruppe bekommt eine freie Bahn, möglichst eine, auf der ihre Spieler noch nicht gespielt haben.
+   Mehrere zufällige Zuteilungen werden verglichen, genommen wird die mit den wenigsten Wiederholungen. */
+function smLanes(gs,L,mem){
+  const lc=(g,b)=>g.a.concat(g.b).reduce((s,i)=>s+(mem.l[i+':'+b]||0),0);
+  let best=null;
+  for(let t=0;t<30;t++){
+    const free=shuf(Array.from({length:L},(_,i)=>i+1)),as=[];let cost=0;
+    shuf(gs.map((_,i)=>i)).forEach(gi=>{
+      let bi=0,bc=Infinity;
+      free.forEach((b,k)=>{const c=lc(gs[gi],b);if(c<bc){bc=c;bi=k}});
+      as[gi]=free[bi];cost+=bc;free.splice(bi,1);
+    });
+    if(!best||cost<best.cost){best={cost,as};if(cost===0)break}
+  }
+  gs.forEach((g,i)=>g.bahn=best.as[i]);
+  return gs.reduce((s,g)=>s+g.a.concat(g.b).filter(i=>(mem.l[i+':'+g.bahn]||0)>0).length,0);
+}
 function smTry(ids,sz,L,mem){
-  const o=shuf(ids),bn=shuf(Array.from({length:L},(_,i)=>i+1));let i=0,rep=0,tot=0;
-  const gs=sz.map((k,gi)=>{
+  const o=shuf(ids);let i=0,rep=0,tot=0;
+  const gs=sz.map(k=>{
     const g=o.slice(i,i+k);i+=k;const h=Math.floor(k/2),a=g.slice(0,h),b=g.slice(h);
     const same=(t,m)=>{for(let x=0;x<t.length;x++)for(let y=x+1;y<t.length;y++){tot++;rep+=m[pk(t[x],t[y])]||0}};
     same(a,mem.p);same(b,mem.p);
     a.forEach(x=>b.forEach(y=>{tot++;rep+=mem.o[pk(x,y)]||0}));
-    return{k,bahn:bn[gi],a,b,sa:null,sb:null};
+    return{k,bahn:0,a,b,sa:null,sb:null};
   });
+  const lr=smLanes(gs,L,mem);
   gs.sort((x,y)=>x.bahn-y.bahn);
-  return{groups:gs,f:tot?rep/tot:0};
+  const f=tot?rep/tot:0;
+  return{groups:gs,f,lr,score:f+LANE_W*lr/Math.max(1,ids.length)};
 }
 function smDraw(){
   if(smCur())return;
   const ids=S.players.filter(p=>p.on).map(p=>p.id),sz=smSizes(ids.length,S.lanes||0);
   if(!sz)return;
-  const rounds=[],mem={p:{},o:{}};
+  const rounds=[],mem={p:{},o:{},l:{}};
   for(let r=1;r<=S.rounds;r++){
     let best=null,tries=0;
     while(tries<SM_TRIES){
       const c=smTry(ids,sz,S.lanes,mem);tries++;
-      if(!best||c.f<best.f){best=c;best.v=tries}
-      if(c.f===0)break;
+      if(!best||c.score<best.score){best=c;best.v=tries}
+      if(c.score===0)break;
     }
     best.groups.forEach(g=>{
+      g.a.concat(g.b).forEach(i=>{const k=i+':'+g.bahn;mem.l[k]=(mem.l[k]||0)+1});
       const same=(t,m)=>{for(let x=0;x<t.length;x++)for(let y=x+1;y<t.length;y++){const k=pk(t[x],t[y]);m[k]=(m[k]||0)+1}};
       same(g.a,mem.p);same(g.b,mem.p);g.a.forEach(x=>g.b.forEach(y=>{const k=pk(x,y);mem.o[k]=(mem.o[k]||0)+1}));
     });
-    rounds.push({r,groups:best.groups,f:Math.round(best.f*100)/100,v:best.v,t:tries});
+    rounds.push({r,groups:best.groups,f:Math.round(best.f*100)/100,lr:best.lr,v:best.v,t:tries});
   }
-  S.days=[{n:1,st:1,lanes:S.lanes,rounds}];if(P.typ=='supermelee2'){S.freigabe=0;S.ergebnis_frei=false;delete S.rangliste}
+  S.days=[{n:1,st:1,lanes:S.lanes,rounds}];if(P.typ=='supermelee2'){S.freigabe=0;S.ergebnis_frei=false;delete S.rangliste;delete S.spiele}
   tab='d';render();
 }
 function smStats(days){
@@ -587,7 +608,7 @@ function updRes(){
   if(P.typ=='supermelee2'){
     if(S.ergebnis_frei){
       if(ok)smSnap();
-      else{S.ergebnis_frei=false;delete S.rangliste;flash('Die Rangliste ist nicht mehr freigegeben, weil nicht mehr alle Ergebnisse eingetragen sind.')}
+      else{S.ergebnis_frei=false;delete S.rangliste;delete S.spiele;flash('Die Rangliste ist nicht mehr freigegeben, weil nicht mehr alle Ergebnisse eingetragen sind.')}
     }
     updErg();
   }
@@ -616,9 +637,9 @@ function vSMday(){
   const ok=smDone(d);
   let h=(sm2e?sm2Card():'')+'<div class="card"><h2>'+d.rounds.length+' Runden'+(d.lanes?' · '+d.lanes+' Bahnen':'')+'</h2><span class="tag" id="stag" style="margin-left:0">'+(ok?'abgeschlossen':'läuft')+'</span></div>';
   const inp=(ri,gi,s,v)=>!ed?'<span class="scv">'+(v==null?'–':v)+'</span>':'<input type="number" class="sc" inputmode="numeric" min="0" max="99" data-r="'+ri+'" data-g="'+gi+'" data-s="'+s+'" value="'+(v==null?'':v)+'" aria-label="Punkte">';
-  h+='<details class="card"><summary><b>Was bedeutet der Wiederholungsfaktor?</b></summary><ul><li>Er zeigt, wie sehr eine Runde Paarungen aus früheren Runden wiederholt, im Schnitt je Paarung der Runde.</li><li>Gezählt wird, wie oft zwei Spieler schon zusammen im Team standen oder schon gegeneinander gespielt haben.</li><li><b>0</b> heißt: Alle Mitspieler und Gegner sind neu. <b>0,5</b> heißt: im Schnitt kam jede zweite Paarung schon einmal vor. Über 1 heißt: Paarungen kamen im Schnitt mehrfach vor.</li><li>Jede Runde wurde bis zu 10 Mal gemischt. Angezeigt wird der Faktor der Mischung, die genommen wurde, also der niedrigste aller Versuche.</li><li>Bei wenigen Spielern oder vielen Runden gibt es gar nicht genug verschiedene Konstellationen, dann bleibt der Faktor über 0.</li></ul></details>';
+  h+='<details class="card"><summary><b>Was bedeutet der Wiederholungsfaktor?</b></summary><ul><li>Er zeigt, wie sehr eine Runde Paarungen aus früheren Runden wiederholt, im Schnitt je Paarung der Runde.</li><li>Gezählt wird, wie oft zwei Spieler schon zusammen im Team standen oder schon gegeneinander gespielt haben.</li><li><b>0</b> heißt: Alle Mitspieler und Gegner sind neu. <b>0,5</b> heißt: im Schnitt kam jede zweite Paarung schon einmal vor. Über 1 heißt: Paarungen kamen im Schnitt mehrfach vor.</li><li>Jede Runde wurde bis zu 20 Mal gemischt. Angezeigt wird der Faktor der Mischung, die genommen wurde. Gewählt wird die Mischung mit der besten Gesamtbewertung aus diesem Faktor und der Bahnverteilung.</li><li>Bei wenigen Spielern oder vielen Runden gibt es gar nicht genug verschiedene Konstellationen, dann bleibt der Faktor über 0.</li></ul></details>';
   d.rounds.forEach((rd,ri)=>{
-    h+='<div class="card"><h2>Runde '+rd.r+(P.typ=='supermelee2'&&rd.r===S.freigabe?'<span class="tag">für Teilnehmer sichtbar</span>':'')+'</h2>'+(rd.f!=null?'<p class="sub">Wiederholungsfaktor: <b>'+String(rd.f).replace('.',',')+'</b>'+(ri?(rd.f===0?' (nichts wiederholt)':'')+' · bester von '+rd.t+(rd.t==1?' Versuch':' Versuchen')+' (Versuch '+rd.v+')':' (erste Runde, noch nichts zu wiederholen)')+'</p>':'');
+    h+='<div class="card"><h2>Runde '+rd.r+(P.typ=='supermelee2'&&rd.r===S.freigabe?'<span class="tag">für Teilnehmer sichtbar</span>':'')+'</h2>'+(rd.f!=null?'<p class="sub">Wiederholungsfaktor: <b>'+String(rd.f).replace('.',',')+'</b>'+(ri?(rd.f===0?' (nichts wiederholt)':'')+' · bester von '+rd.t+(rd.t==1?' Versuch':' Versuchen')+' (Versuch '+rd.v+')':' (erste Runde, noch nichts zu wiederholen)')+(ri&&rd.lr!=null?'<br>Bahnen: '+(rd.lr===0?'alle spielen auf einer neuen Bahn':rd.lr+' von '+rd.groups.reduce((n,g)=>n+g.a.length+g.b.length,0)+' Spielern spielen auf einer Bahn, auf der sie schon waren'):'')+'</p>':'');
     rd.groups.forEach((g,gi)=>{
       h+='<p class="rh">Bahn '+g.bahn+' · '+smName[g.k]+'</p><div class="smatch"><div>'+team(g.a)+'</div><div class="scs">'+inp(ri,gi,'a',g.sa)+'<span>:</span>'+inp(ri,gi,'b',g.sb)+'</div><div class="r">'+team(g.b)+'</div></div>'+(sm2e?'<div class="ein" id="ein-'+ri+'-'+gi+'"></div>':'');
     });
@@ -632,9 +653,9 @@ function vSMday(){
   return h+'</div>';
 }
 function vSMinfo(){
-  let h='<div class="card"><h2>So läuft das Turnier</h2><ul><li>Ein Supermêlée ist in sich abgeschlossen: Es wird einmal ausgelost und ist beendet, sobald alle Runden gespielt und eingetragen sind.</li><li>Vor jeder Runde werden alle Mitspielenden neu gemischt, bis zu 10 Versuche. Für jeden Versuch gilt ein Wiederholungsfaktor: wie oft gleiche Mitspieler oder gleiche Gegner aus früheren Runden wieder zusammenkommen, im Schnitt je Paarung. 0 heißt: nichts wiederholt. Genommen wird der Versuch mit dem kleinsten Faktor, bei 0 wird sofort aufgehört. Die Bahnen werden zufällig verteilt.</li><li>Gruppen: Der Rest der Spielerzahl durch 4 bestimmt Dublette (2 gegen 2), Fünfer (2 gegen 3) oder Triplette (3 gegen 3). Es braucht mindestens 4 Spieler, genau 7 gehen nicht auf.</li><li>Es werden so viele Dubletten wie möglich gebildet. Fünfer oder Tripletten entstehen nur, wenn die Spielerzahl es erfordert oder die Bahnen nicht für mehr Gruppen reichen. Jede Gruppe belegt eine Bahn. Reicht es auch dann nicht, ist die Auslosung gesperrt.</li></ul></div>'
+  let h='<div class="card"><h2>So läuft das Turnier</h2><ul><li>Ein Supermêlée ist in sich abgeschlossen: Es wird einmal ausgelost und ist beendet, sobald alle Runden gespielt und eingetragen sind.</li><li>Vor jeder Runde werden alle Mitspielenden neu gemischt, bis zu 20 Versuche. Für jeden Versuch gilt ein Wiederholungsfaktor: wie oft gleiche Mitspieler oder gleiche Gegner aus früheren Runden wieder zusammenkommen, im Schnitt je Paarung. 0 heißt: nichts wiederholt. Die Bahnen werden mitgelost: Jede Gruppe bekommt eine Bahn, möglichst eine, auf der ihre Spieler noch nicht gespielt haben. Genommen wird der Versuch mit der besten Gesamtbewertung aus Wiederholungsfaktor und Bahnverteilung (Mitspieler und Gegner zählen doppelt so stark wie die Bahn). Ist beides perfekt, wird sofort aufgehört.</li><li>Gruppen: Der Rest der Spielerzahl durch 4 bestimmt Dublette (2 gegen 2), Fünfer (2 gegen 3) oder Triplette (3 gegen 3). Es braucht mindestens 4 Spieler, genau 7 gehen nicht auf.</li><li>Es werden so viele Dubletten wie möglich gebildet. Fünfer oder Tripletten entstehen nur, wenn die Spielerzahl es erfordert oder die Bahnen nicht für mehr Gruppen reichen. Jede Gruppe belegt eine Bahn. Reicht es auch dann nicht, ist die Auslosung gesperrt.</li></ul></div>'
    +'<div class="card"><h2>Wertung</h2><ul><li>Pro Begegnung werden beide Ergebnisse eingetragen. Wer mehr Punkte hat, gewinnt.</li><li>Die Platzierung ordnet nach Siegen, danach nach Punktedifferenz (erzielte minus kassierte Punkte).</li><li>Ein Turnier kann gelöscht und neu ausgelost werden, solange es nicht abgeschlossen ist.</li></ul></div>';
-  if(P.typ=='supermelee2')h+='<div class="card"><h2>Eingabe durch Teilnehmer</h2><ul><li>Du erzeugst einen Turniercode und gibst den Link weiter. Wer Link und Code hat, kann Ergebnisse eintragen.</li><li>Teilnehmer sehen nur die Runde, die du freigegeben hast. Spätere Runden und die Rangliste bekommen sie gar nicht zu sehen, auch nicht über die Seitenquelle.</li><li>Teilnehmer tragen pro Bahn ein Ergebnis ein, jeder darf. Eine neue Eingabe überschreibt die alte.</li><li>Eine Eingabe ist nur ein Vorschlag. Mit „Übernehmen“ wird sie zum Ergebnis. Danach können Teilnehmer das Ergebnis dieser Bahn nicht mehr ändern. Du kannst Ergebnisse jederzeit selbst eintragen oder korrigieren.</li><li>Mit „Neuen Code erzeugen“ verliert der alte Code sofort seine Gültigkeit.</li><li>Ist das Turnier abgeschlossen, kannst du die Gesamtrangliste für alle freigeben. Sie ist dann für jeden mit dem Teilnehmer-Link sichtbar, auch ohne Turniercode, und lässt sich wieder zurücknehmen.</li></ul></div>';
+  if(P.typ=='supermelee2')h+='<div class="card"><h2>Eingabe durch Teilnehmer</h2><ul><li>Du erzeugst einen Turniercode und gibst den Link weiter. Wer Link und Code hat, kann Ergebnisse eintragen.</li><li>Teilnehmer sehen nur die Runde, die du freigegeben hast. Spätere Runden und die Rangliste bekommen sie gar nicht zu sehen, auch nicht über die Seitenquelle.</li><li>Teilnehmer tragen pro Bahn ein Ergebnis ein, jeder darf. Eine neue Eingabe überschreibt die alte.</li><li>Eine Eingabe ist nur ein Vorschlag. Mit „Übernehmen“ wird sie zum Ergebnis. Danach können Teilnehmer das Ergebnis dieser Bahn nicht mehr ändern. Du kannst Ergebnisse jederzeit selbst eintragen oder korrigieren.</li><li>Mit „Neuen Code erzeugen“ verliert der alte Code sofort seine Gültigkeit.</li><li>Ist das Turnier abgeschlossen, kannst du Gesamtrangliste und Spielergebnisse für alle freigeben. Sie sind dann für jeden mit dem Teilnehmer-Link sichtbar, auch ohne Turniercode, und lassen sich wieder zurücknehmen.</li></ul></div>';
   if(canEdit())h+='<div class="card"><h2>Daten</h2><div class="bar"><button class="b" id="reset">'+lbl('reset','Spieler und Turnier löschen')+'</button></div></div>';
   return h;
 }
@@ -649,10 +670,10 @@ function smClick(t){
   if(t.dataset.fr){const n=S.days.length?S.days[0].rounds.length:0;S.freigabe=Math.max(0,Math.min(n,(S.freigabe||0)+(+t.dataset.fr)));render();return}
   if(t.id=='erg'){
     const d=smCur();if(!d||!smDone(d))return;
-    if(!confirm2('erg','Gibt die Gesamtrangliste für jeden mit dem Link frei, auch ohne Turniercode. Tippe zur Bestätigung noch einmal.'))return;
+    if(!confirm2('erg','Gibt die Gesamtrangliste und alle Spielergebnisse für jeden mit dem Link frei, auch ohne Turniercode. Tippe zur Bestätigung noch einmal.'))return;
     S.ergebnis_frei=true;smSnap();render();return;
   }
-  if(t.id=='ergoff'){S.ergebnis_frei=false;delete S.rangliste;render();return}
+  if(t.id=='ergoff'){S.ergebnis_frei=false;delete S.rangliste;delete S.spiele;render();return}
   if(t.id=='sm2code'){
     if(sm2code&&!confirm2('sm2code','Der alte Code gilt danach nicht mehr. Tippe zur Bestätigung noch einmal.'))return;
     const c=newCode();
@@ -687,7 +708,7 @@ async function refEin(){
 }
 function sm2Reset(){
   if(!P||P.typ!='supermelee2')return;
-  S.freigabe=0;S.ergebnis_frei=false;delete S.rangliste;EIN=[];
+  S.freigabe=0;S.ergebnis_frei=false;delete S.rangliste;delete S.spiele;EIN=[];
   rest('sm2_eintraege?projekt_id=eq.'+P.id,{method:'DELETE'}).catch(()=>{});
 }
 function updEin(){
@@ -707,13 +728,14 @@ function smSnap(){
   const d=S.days[0];if(!d)return;
   const ids=new Set();d.rounds.forEach(r=>r.groups.forEach(g=>g.a.concat(g.b).forEach(i=>ids.add(i))));
   S.rangliste=smStats([d]).filter(x=>ids.has(x.id)).map(x=>({n:nm(x.id),sp:x.sp,w:x.w,pl:x.pl,mi:x.mi}));
+  S.spiele=d.rounds.map(rd=>({r:rd.r,g:rd.groups.filter(smOk).map(g=>({bahn:g.bahn,a:g.a.map(nm),b:g.b.map(nm),sa:g.sa,sb:g.sb}))}));
 }
 function ergHtml(){
   const d=smCur();if(!d)return '';
   let h='<hr style="border:0;border-top:1px solid var(--line);margin:12px 0"><p class="sub"><b>Ergebnis veröffentlichen</b></p>';
-  if(S.ergebnis_frei)h+='<div class="warn">Die Gesamtrangliste ist für alle sichtbar: jeder mit dem Teilnehmer-Link, auch ohne Turniercode.</div><div class="bar"><button class="b" id="ergoff">Freigabe zurücknehmen</button></div>';
-  else if(smDone(d))h+='<p class="sub">Das Turnier ist abgeschlossen. Du kannst die Gesamtrangliste jetzt für alle freigeben. Jeder mit dem Teilnehmer-Link sieht sie dann, auch ohne Turniercode.</p><div class="bar"><button class="b pri" id="erg">'+lbl('erg','Rangliste für alle freigeben')+'</button></div>';
-  else h+='<p class="sub">Sobald alle Ergebnisse eingetragen sind, kannst du die Gesamtrangliste für alle freigeben.</p>';
+  if(S.ergebnis_frei)h+='<div class="warn">Gesamtrangliste und Spielergebnisse sind für alle sichtbar: jeder mit dem Teilnehmer-Link, auch ohne Turniercode.</div><div class="bar"><button class="b" id="ergoff">Freigabe zurücknehmen</button></div>';
+  else if(smDone(d))h+='<p class="sub">Das Turnier ist abgeschlossen. Du kannst die Gesamtrangliste und alle Spielergebnisse jetzt für alle freigeben. Jeder mit dem Teilnehmer-Link sieht sie dann, auch ohne Turniercode.</p><div class="bar"><button class="b pri" id="erg">'+lbl('erg','Ergebnisse für alle freigeben')+'</button></div>';
+  else h+='<p class="sub">Sobald alle Ergebnisse eingetragen sind, kannst du Gesamtrangliste und Spielergebnisse für alle freigeben.</p>';
   return h;
 }
 function updErg(){const e=$('ergbox');if(e)e.innerHTML=ergHtml()}
@@ -751,10 +773,14 @@ function melRang(r){
   if(!r||!r.length)return '';
   return '<div class="card"><h2>Gesamtrangliste</h2><div class="scroll"><table><tr><th>Platz</th><th>Name</th><th>Spiele</th><th>Siege</th><th>Punkte</th><th>Diff.</th></tr>'+r.map((x,i)=>'<tr><td>'+(i+1)+'</td><td>'+esc(x.n)+'</td><td>'+esc(x.sp)+'</td><td>'+esc(x.w)+'</td><td>'+esc(x.pl)+' : '+esc(x.mi)+'</td><td>'+esc(sgn(x.pl-x.mi))+'</td></tr>').join('')+'</table></div></div>';
 }
+function melSpiele(sp){
+  if(!sp||!sp.length)return '';
+  return '<div class="card"><h2>Spielergebnisse</h2>'+sp.map(r=>'<p class="rh">Runde '+esc(r.r)+'</p>'+r.g.map(g=>'<div class="smatch"><div class="sub" style="grid-column:1/-1;margin:0">Bahn '+esc(g.bahn)+'</div><div>'+g.a.map(x=>esc(x)).join(' + ')+'</div><div class="scs"><span class="scv">'+esc(g.sa)+'</span><span>:</span><span class="scv">'+esc(g.sb)+'</span></div><div class="r">'+g.b.map(x=>esc(x)).join(' + ')+'</div></div>').join('')).join('')+'</div>';
+}
 function vMel(){
   if(!M)return '';
   let h='<h1>'+esc(M.name)+'</h1><p class="sub">'+esc(M.verein)+'</p>';
-  const rang=melRang(M.rangliste);
+  const rang=melRang(M.rangliste)+melSpiele(M.spiele);
   if(!M.zugang){
     h+=rang;
     if(rang&&M.keincode)return h;
