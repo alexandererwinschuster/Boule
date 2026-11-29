@@ -36,7 +36,7 @@ nav.tabs button[aria-selected="true"]{color:var(--ink);border-bottom-color:var(-
 .row .h{color:var(--mute);font-size:.82rem;white-space:nowrap}
 input[type=checkbox]{width:22px;height:22px;accent-color:var(--win)}
 input:not([type=checkbox]){flex:1;min-width:0;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit}
-select{padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit}
+select{padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit;max-width:100%;min-width:0;text-overflow:ellipsis}
 button.b{padding:10px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit;font-weight:600;cursor:pointer}
 button.pri{background:var(--acc);color:var(--onacc);border-color:var(--acc)}
 button:disabled{opacity:.45;cursor:default}
@@ -403,7 +403,7 @@ function vVerein(){
   let h='<h1>'+esc(V.name)+'</h1><h2>Projekte</h2>';
   if(!projs.length)h+='<div class="card"><p class="sub">Noch keine Projekte.</p></div>';
   projs.forEach(p=>{h+='<div class="card row2"><a class="grow" href="#/v/'+esc(V.slug)+'/p/'+esc(p.slug)+'">'+esc(p.name)+'<span class="tag">'+esc(TYP[p.typ]||p.typ)+'</span></a>'+(ed?'<button class="b" data-a="delp" data-id="'+p.id+'">'+lbl('p'+p.id,'Löschen')+'</button>':'')+'</div>'});
-  if(ed)h+='<div class="card"><h2>Neues Projekt</h2><div class="bar"><input type="text" id="np" placeholder="Name des Projekts" autocomplete="off"></div><div class="bar"><select id="nt" aria-label="Art"><option value="kreisel">Kreisel</option><option value="supermelee">Supermêlée</option><option value="supermelee2">Supermêlée 2 (Teilnehmer tragen selbst ein)</option></select><button class="b pri" data-a="addp">Anlegen</button></div>'+srcBar()+'</div>';
+  if(ed)h+='<div class="card"><h2>Neues Projekt</h2><div class="bar"><input type="text" id="np" placeholder="Name des Projekts" autocomplete="off"></div><div class="bar"><select id="nt" aria-label="Art"><option value="kreisel">Kreisel</option><option value="supermelee">Supermêlée</option><option value="supermelee2">Supermêlée 2</option></select><button class="b pri" data-a="addp">Anlegen</button></div>'+srcBar()+'</div>';
   if(ed)h+=zugangCard();
   if(roles.super){
     h+='<div class="card"><h2>Projektadministratoren</h2>';
