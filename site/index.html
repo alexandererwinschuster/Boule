@@ -505,16 +505,26 @@ smName={4:'Dublette',5:'Fünfer (2 gegen 3)',6:'Triplette'};
 const smSizes=(n,L)=>(n<4||n==7)?null:sizes(n,2,L);
 const smCur=()=>S.days.length?S.days[S.days.length-1]:null;
 const smOk=g=>Number.isInteger(g.sa)&&Number.isInteger(g.sb)&&g.sa!==g.sb;
-const smDone=d=>d.rounds.every(r=>r.groups.every(smOk));
+const smTotal=d=>d.total||d.rounds.length;
+const smLastOk=d=>!d.rounds.length||d.rounds[d.rounds.length-1].groups.every(smOk);
+const smDone=d=>d.rounds.length>=smTotal(d)&&d.rounds.every(r=>r.groups.every(smOk));
+const smCanDraw=(d,sz)=>!!sz&&(!d||(!smDone(d)&&d.rounds.length<smTotal(d)&&smLastOk(d)));
+const smDrawLbl=(n,d)=>!d?'Turnier auslosen ('+n+' dabei)':smDone(d)?'Turnier abgeschlossen':d.rounds.length>=smTotal(d)?'Alle Runden sind ausgelost':'Runde '+(d.rounds.length+1)+' auslosen ('+n+' dabei)';
 const shuf=a=>{a=a.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
 const smDescr=sz=>[4,5,6].map(k=>[k,sz.filter(x=>x==k).length]).filter(x=>x[1]).map(x=>x[1]+' × '+smName[x[0]]).join(', ');
 const sgn=x=>x>0?'+'+x:String(x);
 function smInfo(n,L,sz,d){
-  if(d)return smDone(d)?'Das Turnier ist abgeschlossen.':'Das Turnier läuft. Für eine neue Auslosung muss es zuerst gelöscht werden.';
-  if(n<4)return 'Für die Auslosung braucht es mindestens 4 Spieler mit Haken.';
-  if(n==7)return 'Mit genau 7 Spielern geht die Auslosung nicht auf. Bitte einen Spieler dazu- oder wegnehmen.';
-  if(!sz)return (L?'Zu wenige Bahnen: ':'Bitte stelle die Bahnen ein: ')+'Für '+n+' Spieler braucht es mindestens '+Math.ceil(n/6)+' Bahnen.';
-  return 'Aufteilung je Runde: '+smDescr(sz)+' · '+sz.length+' von '+L+' Bahnen belegt.'+(sz.length<baseSizes(n,2).length?' Wegen der Bahnen werden mehr Tripletten (3 gegen 3) gebildet.':'');
+  if(d&&smDone(d))return 'Das Turnier ist abgeschlossen.';
+  let pre='';
+  if(d){
+    if(d.rounds.length>=smTotal(d))return 'Alle '+smTotal(d)+' Runden sind ausgelost. Trage die letzten Ergebnisse ein.';
+    if(!smLastOk(d))return 'Runde '+d.rounds.length+' läuft. Sobald alle Ergebnisse eingetragen sind, kannst du Runde '+(d.rounds.length+1)+' auslosen. Bis dahin kannst du Spieler hinzufügen oder abwählen, das gilt dann für die nächste Runde.';
+    pre='Runde '+(d.rounds.length+1)+': ';
+  }
+  if(n<4)return pre+'Für die Auslosung braucht es mindestens 4 Spieler mit Haken.';
+  if(n==7)return pre+'Mit genau 7 Spielern geht die Auslosung nicht auf. Bitte einen Spieler dazu- oder wegnehmen.';
+  if(!sz)return pre+(L?'Zu wenige Bahnen: ':'Bitte stelle die Bahnen ein: ')+'Für '+n+' Spieler braucht es mindestens '+Math.ceil(n/6)+' Bahnen.';
+  return pre+'Aufteilung: '+smDescr(sz)+' · '+sz.length+' von '+L+' Bahnen belegt.'+(sz.length<baseSizes(n,2).length?' Wegen der Bahnen werden mehr Tripletten (3 gegen 3) gebildet.':'')+(sz.some(k=>k>4)?' Wer bisher seltener in Fünfern oder Tripletten gespielt hat, kommt zuerst dran.':'');
 }
 /* Mischen: pro Runde bis zu 20 Versuche. Wiederholungsfaktor = Summe, wie oft die neuen Paarungen
    (gleiche Mitspieler bzw. gleiche Gegner) in früheren Runden schon vorkamen, geteilt durch die Zahl aller Paarungen der Runde.
@@ -537,10 +547,29 @@ function smLanes(gs,L,mem){
   gs.forEach((g,i)=>g.bahn=best.as[i]);
   return gs.reduce((s,g)=>s+g.a.concat(g.b).filter(i=>(mem.l[i+':'+g.bahn]||0)>0).length,0);
 }
+const smSame=(t,m)=>{for(let x=0;x<t.length;x++)for(let y=x+1;y<t.length;y++){const k=pk(t[x],t[y]);m[k]=(m[k]||0)+1}};
+function smRemember(mem,g){
+  g.a.concat(g.b).forEach(i=>{const k=i+':'+g.bahn;mem.l[k]=(mem.l[k]||0)+1;if(g.k>4)mem.big[i]=(mem.big[i]||0)+1});
+  if(g.k==5)g.b.forEach(i=>mem.t3[i]=(mem.t3[i]||0)+1);
+  smSame(g.a,mem.p);smSame(g.b,mem.p);g.a.forEach(x=>g.b.forEach(y=>{const k=pk(x,y);mem.o[k]=(mem.o[k]||0)+1}));
+}
+function smMem(rounds){
+  const mem={p:{},o:{},l:{},big:{},t3:{}};
+  rounds.forEach(rd=>rd.groups.forEach(g=>smRemember(mem,g)));
+  return mem;
+}
+/* Wer in die Fünfer und Tripletten kommt: immer die, die bisher am seltensten dort gespielt haben (bei Gleichstand das Los).
+   In einem Fünfer bilden die, die bisher am seltensten zu dritt gespielt haben, das 3er-Team. */
 function smTry(ids,sz,L,mem){
-  const o=shuf(ids);let i=0,rep=0,tot=0;
+  const seats=sz.reduce((s,k)=>s+(k>4?k:0),0);
+  const r=shuf(ids).sort((x,y)=>((mem.big[x]||0)-(mem.big[y]||0))||((mem.t3[x]||0)-(mem.t3[y]||0)));
+  const f5=sz.filter(k=>k==5).length,bg=shuf(r.slice(0,seats)).sort((x,y)=>(mem.t3[x]||0)-(mem.t3[y]||0));
+  const pool={small:shuf(r.slice(seats)),three:shuf(bg.splice(0,3*f5)),two:shuf(bg.splice(0,2*f5)),six:shuf(bg)};
+  let rep=0,tot=0;
   const gs=sz.map(k=>{
-    const g=o.slice(i,i+k);i+=k;const h=Math.floor(k/2),a=g.slice(0,h),b=g.slice(h);
+    let a,b;
+    if(k==5){b=pool.three.splice(0,3);a=pool.two.splice(0,2)}
+    else{const g=pool[k==6?'six':'small'].splice(0,k),h=Math.floor(k/2);a=g.slice(0,h);b=g.slice(h)}
     const same=(t,m)=>{for(let x=0;x<t.length;x++)for(let y=x+1;y<t.length;y++){tot++;rep+=m[pk(t[x],t[y])]||0}};
     same(a,mem.p);same(b,mem.p);
     a.forEach(x=>b.forEach(y=>{tot++;rep+=mem.o[pk(x,y)]||0}));
@@ -551,26 +580,21 @@ function smTry(ids,sz,L,mem){
   const f=tot?rep/tot:0;
   return{groups:gs,f,lr,score:f+LANE_W*lr/Math.max(1,ids.length)};
 }
+/* Es wird immer nur die nächste Runde gelost, mit den Spielern, die jetzt dabei sind. */
 function smDraw(){
-  if(smCur())return;
+  const d=smCur();
   const ids=S.players.filter(p=>p.on).map(p=>p.id),sz=smSizes(ids.length,S.lanes||0);
-  if(!sz)return;
-  const rounds=[],mem={p:{},o:{},l:{}};
-  for(let r=1;r<=S.rounds;r++){
-    let best=null,tries=0;
-    while(tries<SM_TRIES){
-      const c=smTry(ids,sz,S.lanes,mem);tries++;
-      if(!best||c.score<best.score){best=c;best.v=tries}
-      if(c.score===0)break;
-    }
-    best.groups.forEach(g=>{
-      g.a.concat(g.b).forEach(i=>{const k=i+':'+g.bahn;mem.l[k]=(mem.l[k]||0)+1});
-      const same=(t,m)=>{for(let x=0;x<t.length;x++)for(let y=x+1;y<t.length;y++){const k=pk(t[x],t[y]);m[k]=(m[k]||0)+1}};
-      same(g.a,mem.p);same(g.b,mem.p);g.a.forEach(x=>g.b.forEach(y=>{const k=pk(x,y);mem.o[k]=(mem.o[k]||0)+1}));
-    });
-    rounds.push({r,groups:best.groups,f:Math.round(best.f*100)/100,lr:best.lr,v:best.v,t:tries});
+  if(!smCanDraw(d,sz))return;
+  const mem=smMem(d?d.rounds:[]);
+  let best=null,tries=0;
+  while(tries<SM_TRIES){
+    const c=smTry(ids,sz,S.lanes,mem);tries++;
+    if(!best||c.score<best.score){best=c;best.v=tries}
+    if(c.score===0)break;
   }
-  S.days=[{n:1,st:1,lanes:S.lanes,rounds}];if(P.typ=='supermelee2'){S.freigabe=0;S.ergebnis_frei=false;delete S.rangliste;delete S.spiele}
+  const rd={r:(d?d.rounds.length:0)+1,groups:best.groups,f:Math.round(best.f*100)/100,lr:best.lr,v:best.v,t:tries};
+  if(d){d.rounds.push(rd);d.lanes=S.lanes}
+  else{S.days=[{n:1,st:1,lanes:S.lanes,total:S.rounds,rounds:[rd]}];if(P.typ=='supermelee2'){S.freigabe=0;S.ergebnis_frei=false;delete S.rangliste;delete S.spiele}}
   tab='d';render();
 }
 function smStats(days){
@@ -591,12 +615,18 @@ const stp=(lab,k,attr,v,lo,hi)=>'<div class="bar"><span>'+lab+'</span><span clas
 function updSM(){
   const lv=$('lv'),dr=$('draw'),li=$('linfo');
   if(!lv||!dr||!li||!lv.setAttribute){render();return}
-  const n=S.players.filter(p=>p.on).length,L=S.lanes||0,d=smCur(),sz=smSizes(n,L);
-  lv.textContent=L;$('rv').textContent=S.rounds;
-  $('lminus').disabled=L<1;$('lplus').disabled=L>=99;$('rminus').disabled=S.rounds<=1;$('rplus').disabled=S.rounds>=9;
-  dr.disabled=!!(!sz||d);dr.textContent='Turnier auslosen ('+n+' dabei)';
+  const n=S.players.filter(p=>p.on).length,L=S.lanes||0,d=smCur(),sz=smSizes(n,L),v=d?smTotal(d):S.rounds;
+  lv.textContent=L;$('rv').textContent=v;
+  $('lminus').disabled=L<1;$('lplus').disabled=L>=99;$('rminus').disabled=v<=(d?d.rounds.length:1);$('rplus').disabled=v>=9;
+  dr.disabled=!smCanDraw(d,sz);dr.textContent=smDrawLbl(n,d);
   li.textContent=smInfo(n,L,sz,d);queue();
 }
+function nextHtml(){
+  const d=smCur();if(!d||smDone(d)||!canEdit())return '';
+  const n=S.players.filter(p=>p.on).length,L=S.lanes||0,sz=smSizes(n,L);
+  return '<div class="bar"><button class="b pri" id="draw"'+(smCanDraw(d,sz)?'':' disabled')+'>'+smDrawLbl(n,d)+'</button></div><div class="warn">'+esc(smInfo(n,L,sz,d))+'</div>';
+}
+function updNext(){const e=$('nextbox');if(e)e.innerHTML=nextHtml()}
 function updRes(){
   const d=sel(),e=$('stand');if(!d||!e)return;
   e.innerHTML=smTable(d);
@@ -604,6 +634,7 @@ function updRes(){
   if($('standh'))$('standh').textContent=ok?'Endergebnis':'Zwischenstand';
   if($('stag'))$('stag').textContent=ok?'abgeschlossen':'läuft';
   if($('delday'))$('delday').hidden=ok;
+  updNext();
   if($('finw'))$('finw').hidden=ok;
   if(P.typ=='supermelee2'){
     if(S.ergebnis_frei){
@@ -619,14 +650,17 @@ function vSMplayers(){
   let h='';
   if(ed){
     h+='<div class="card"><h2>Neuer Spieler</h2><div class="bar"><input type="text" id="nn" placeholder="Name" autocomplete="off"><button class="b" id="add">Hinzufügen</button></div></div>';
-    h+='<div class="card"><h2>Turnier</h2>'+stp('Bahnen','l','l',L,0,99)+stp('Runden','r','rr',S.rounds,1,9);
-    h+='<div class="bar"><button class="b pri" id="draw"'+((!sz||d)?' disabled':'')+'>Turnier auslosen ('+n+' dabei)</button></div>';
+    const tv=d?smTotal(d):S.rounds;
+    h+='<div class="card"><h2>Turnier</h2>'+stp('Bahnen','l','l',L,0,99)+stp('Runden','r','rr',tv,d?d.rounds.length:1,9);
+    h+='<div class="bar"><button class="b pri" id="draw"'+(smCanDraw(d,sz)?'':' disabled')+'>'+smDrawLbl(n,d)+'</button></div>';
     h+='<div class="warn" id="linfo">'+smInfo(n,L,sz,d)+'</div></div>';
   }
   h+='<div class="card"><h2>Spieler</h2>';
   if(!S.players.length)h+='<p class="sub">Noch keine Spieler.</p>';
+  const mem=d?smMem(d.rounds):null,pl=d?smStats([d]):[];
   S.players.forEach(p=>{
-    h+='<div class="row">'+(ed?'<input type="checkbox" data-id="'+p.id+'" '+(p.on?'checked':'')+' aria-label="'+esc(p.name)+' nimmt teil"'+(d?' disabled':'')+'>':'')+'<span class="n">'+esc(p.name)+'</span>'+(ed?'<button class="b" data-del="'+p.id+'" aria-label="'+esc(p.name)+' entfernen">×</button>':'')+'</div>';
+    const st=d&&pl.find(x=>x.id==p.id),info=st&&st.sp?'<span class="h">'+st.sp+' gespielt · '+(mem.big[p.id]||0)+'× Fünfer/Triplette</span>':'';
+    h+='<div class="row">'+(ed?'<input type="checkbox" data-id="'+p.id+'" '+(p.on?'checked':'')+' aria-label="'+esc(p.name)+' nimmt teil"'+'>':'')+'<span class="n">'+esc(p.name)+'</span>'+info+(ed?'<button class="b" data-del="'+p.id+'" aria-label="'+esc(p.name)+' entfernen">×</button>':'')+'</div>';
   });
   return h+'</div>';
 }
@@ -635,7 +669,7 @@ function vSMday(){
   const ed=canEdit(),sm2e=ed&&P.typ=='supermelee2';
   if(!d)return (sm2e?sm2Card():'')+'<div class="card"><p class="sub">Noch nicht ausgelost.</p></div>';
   const ok=smDone(d);
-  let h=(sm2e?sm2Card():'')+'<div class="card"><h2>'+d.rounds.length+' Runden'+(d.lanes?' · '+d.lanes+' Bahnen':'')+'</h2><span class="tag" id="stag" style="margin-left:0">'+(ok?'abgeschlossen':'läuft')+'</span></div>';
+  let h=(sm2e?sm2Card():'')+'<div class="card"><h2>'+(d.rounds.length<smTotal(d)?d.rounds.length+' von '+smTotal(d)+' Runden':d.rounds.length+' Runden')+(d.lanes?' · '+d.lanes+' Bahnen':'')+'</h2><span class="tag" id="stag" style="margin-left:0">'+(ok?'abgeschlossen':'läuft')+'</span></div>';
   const inp=(ri,gi,s,v)=>!ed?'<span class="scv">'+(v==null?'–':v)+'</span>':'<input type="number" class="sc" inputmode="numeric" min="0" max="99" data-r="'+ri+'" data-g="'+gi+'" data-s="'+s+'" value="'+(v==null?'':v)+'" aria-label="Punkte">';
   h+='<details class="card"><summary><b>Was bedeutet der Wiederholungsfaktor?</b></summary><ul><li>Er zeigt, wie sehr eine Runde Paarungen aus früheren Runden wiederholt, im Schnitt je Paarung der Runde.</li><li>Gezählt wird, wie oft zwei Spieler schon zusammen im Team standen oder schon gegeneinander gespielt haben.</li><li><b>0</b> heißt: Alle Mitspieler und Gegner sind neu. <b>0,5</b> heißt: im Schnitt kam jede zweite Paarung schon einmal vor. Über 1 heißt: Paarungen kamen im Schnitt mehrfach vor.</li><li>Jede Runde wurde bis zu 20 Mal gemischt. Angezeigt wird der Faktor der Mischung, die genommen wurde. Gewählt wird die Mischung mit der besten Gesamtbewertung aus diesem Faktor und der Bahnverteilung.</li><li>Bei wenigen Spielern oder vielen Runden gibt es gar nicht genug verschiedene Konstellationen, dann bleibt der Faktor über 0.</li></ul></details>';
   d.rounds.forEach((rd,ri)=>{
@@ -645,6 +679,7 @@ function vSMday(){
     });
     h+=(sm2e?'<div id="eina-'+ri+'"></div>':'')+'</div>';
   });
+  if(ed)h+='<div class="card" id="nextbox">'+nextHtml()+'</div>';
   h+='<div class="card"><h2 id="standh">'+(ok?'Endergebnis':'Zwischenstand')+'</h2><div id="stand">'+smTable(d)+'</div>';
   if(ed){
     h+='<div class="warn" id="finw"'+(ok?' hidden':'')+'>Trage in jeder Begegnung beide Ergebnisse ein. Ein Unentschieden gibt es nicht. Nach der letzten Runde ist das Turnier abgeschlossen.</div>';
@@ -653,7 +688,7 @@ function vSMday(){
   return h+'</div>';
 }
 function vSMinfo(){
-  let h='<div class="card"><h2>So läuft das Turnier</h2><ul><li>Ein Supermêlée ist in sich abgeschlossen: Es wird einmal ausgelost und ist beendet, sobald alle Runden gespielt und eingetragen sind.</li><li>Vor jeder Runde werden alle Mitspielenden neu gemischt, bis zu 20 Versuche. Für jeden Versuch gilt ein Wiederholungsfaktor: wie oft gleiche Mitspieler oder gleiche Gegner aus früheren Runden wieder zusammenkommen, im Schnitt je Paarung. 0 heißt: nichts wiederholt. Die Bahnen werden mitgelost: Jede Gruppe bekommt eine Bahn, möglichst eine, auf der ihre Spieler noch nicht gespielt haben. Genommen wird der Versuch mit der besten Gesamtbewertung aus Wiederholungsfaktor und Bahnverteilung (Mitspieler und Gegner zählen doppelt so stark wie die Bahn). Ist beides perfekt, wird sofort aufgehört.</li><li>Gruppen: Der Rest der Spielerzahl durch 4 bestimmt Dublette (2 gegen 2), Fünfer (2 gegen 3) oder Triplette (3 gegen 3). Es braucht mindestens 4 Spieler, genau 7 gehen nicht auf.</li><li>Es werden so viele Dubletten wie möglich gebildet. Fünfer oder Tripletten entstehen nur, wenn die Spielerzahl es erfordert oder die Bahnen nicht für mehr Gruppen reichen. Jede Gruppe belegt eine Bahn. Reicht es auch dann nicht, ist die Auslosung gesperrt.</li></ul></div>'
+  let h='<div class="card"><h2>So läuft das Turnier</h2><ul><li>Ein Supermêlée ist in sich abgeschlossen: Die Runden werden nacheinander ausgelost, und es ist beendet, sobald alle Runden gespielt und eingetragen sind.</li><li>Nach jeder Runde kannst du Spieler hinzufügen oder abwählen. Die nächste Runde wird dann mit den Spielern gelost, die gerade einen Haken haben. Wer später dazukommt, steht in der Rangliste mit weniger Spielen. Auch die Zahl der Runden und der Bahnen kannst du zwischendurch ändern.</li><li>Vor jeder Runde werden alle Mitspielenden neu gemischt, bis zu 20 Versuche. Für jeden Versuch gilt ein Wiederholungsfaktor: wie oft gleiche Mitspieler oder gleiche Gegner aus früheren Runden wieder zusammenkommen, im Schnitt je Paarung. 0 heißt: nichts wiederholt. Die Bahnen werden mitgelost: Jede Gruppe bekommt eine Bahn, möglichst eine, auf der ihre Spieler noch nicht gespielt haben. Genommen wird der Versuch mit der besten Gesamtbewertung aus Wiederholungsfaktor und Bahnverteilung (Mitspieler und Gegner zählen doppelt so stark wie die Bahn). Ist beides perfekt, wird sofort aufgehört.</li><li>Gruppen: Der Rest der Spielerzahl durch 4 bestimmt Dublette (2 gegen 2), Fünfer (2 gegen 3) oder Triplette (3 gegen 3). Es braucht mindestens 4 Spieler, genau 7 gehen nicht auf.</li><li>Es werden so viele Dubletten wie möglich gebildet. Fünfer oder Tripletten entstehen nur, wenn die Spielerzahl es erfordert oder die Bahnen nicht für mehr Gruppen reichen. Jede Gruppe belegt eine Bahn. Reicht es auch dann nicht, ist die Auslosung gesperrt.</li><li>Gerecht verteilt: Wer in einen Fünfer oder eine Triplette kommt, wird nicht nur gewürfelt. Es kommen immer die zuerst dran, die bisher am seltensten dort gespielt haben. Im Fünfer stellen entsprechend die das 3er-Team, die dort bisher am seltensten zu dritt waren. In der Spielerliste siehst du, wie oft jeder schon in einem Fünfer oder einer Triplette war.</li></ul></div>'
    +'<div class="card"><h2>Wertung</h2><ul><li>Pro Begegnung werden beide Ergebnisse eingetragen. Wer mehr Punkte hat, gewinnt.</li><li>Die Platzierung ordnet nach Siegen, danach nach Punktedifferenz (erzielte minus kassierte Punkte).</li><li>Ein Turnier kann gelöscht und neu ausgelost werden, solange es nicht abgeschlossen ist.</li></ul></div>';
   if(P.typ=='supermelee2')h+='<div class="card"><h2>Eingabe durch Teilnehmer</h2><ul><li>Du erzeugst einen Turniercode und gibst den Link weiter. Wer Link und Code hat, kann Ergebnisse eintragen.</li><li>Teilnehmer sehen nur die Runde, die du freigegeben hast. Spätere Runden und die Rangliste bekommen sie gar nicht zu sehen, auch nicht über die Seitenquelle.</li><li>Teilnehmer tragen pro Bahn ein Ergebnis ein, jeder darf. Eine neue Eingabe überschreibt die alte.</li><li>Eine Eingabe ist nur ein Vorschlag. Mit „Übernehmen“ wird sie zum Ergebnis. Danach können Teilnehmer das Ergebnis dieser Bahn nicht mehr ändern. Du kannst Ergebnisse jederzeit selbst eintragen oder korrigieren.</li><li>Mit „Neuen Code erzeugen“ verliert der alte Code sofort seine Gültigkeit.</li><li>Ist das Turnier abgeschlossen, kannst du Gesamtrangliste und Spielergebnisse für alle freigeben. Sie sind dann für jeden mit dem Teilnehmer-Link sichtbar, auch ohne Turniercode, und lassen sich wieder zurücknehmen.</li></ul></div>';
   if(canEdit())h+='<div class="card"><h2>Daten</h2><div class="bar"><button class="b" id="reset">'+lbl('reset','Spieler und Turnier löschen')+'</button></div></div>';
@@ -682,7 +717,15 @@ function smClick(t){
   }
   if(t.id=='add'){const i=$('nn'),v=(i.value||'').trim();if(v&&!S.players.some(p=>p.name.toLowerCase()==v.toLowerCase()))S.players.push({id:Date.now()+Math.floor(Math.random()*1000),name:v,on:true});render();return}
   if(t.dataset.l){S.lanes=Math.max(0,Math.min(99,(S.lanes||0)+(+t.dataset.l)));updSM();return}
-  if(t.dataset.rr){S.rounds=Math.max(1,Math.min(9,(S.rounds||3)+(+t.dataset.rr)));updSM();return}
+  if(t.dataset.rr){
+    const d=smCur();
+    if(d){
+      d.total=Math.max(d.rounds.length,Math.min(9,smTotal(d)+(+t.dataset.rr)));S.rounds=d.total;
+      if(P.typ=='supermelee2'&&S.ergebnis_frei&&!smDone(d)){S.ergebnis_frei=false;delete S.rangliste;delete S.spiele;flash('Die Rangliste ist nicht mehr freigegeben, weil es weitere Runden gibt.')}
+    }
+    else S.rounds=Math.max(1,Math.min(9,(S.rounds||3)+(+t.dataset.rr)));
+    updSM();return;
+  }
   if(t.dataset.del){const p=S.players.find(p=>p.id==t.dataset.del);if(p&&!S.days.some(d=>d.rounds.some(r=>r.groups.some(g=>g.a.includes(p.id)||g.b.includes(p.id)))))S.players=S.players.filter(x=>x!==p);else if(p)p.on=false;render();return}
   if(t.id=='draw'){smDraw();return}
   if(t.id=='delday'){
@@ -780,18 +823,17 @@ function melSpiele(sp){
 function vMel(){
   if(!M)return '';
   let h='<h1>'+esc(M.name)+'</h1><p class="sub">'+esc(M.verein)+'</p>';
-  const rang=melRang(M.rangliste)+melSpiele(M.spiele);
+  const rang=melRang(M.rangliste)+melSpiele(M.spiele),fin='<div class="card"><p class="sub">Das Turnier ist abgeschlossen. Hier siehst du die Ergebnisse.</p></div>';
   if(!M.zugang){
-    h+=rang;
-    if(rang&&M.keincode)return h;
+    if(rang)return h+fin+rang;
     h+='<div class="card"><h2>Turniercode</h2>';
     if(M.keincode)h+='<div class="warn">Für dieses Turnier ist die Eingabe noch nicht eingerichtet. Bitte frag beim Spielleiter nach.</div>';
     else h+='<p class="sub">Gib den Turniercode ein, den du vom Spielleiter bekommen hast.</p>'+(M.falsch?'<div class="warn">Der Code stimmt nicht oder wurde geändert.</div>':'')+'<div class="bar"><input type="text" id="mc" placeholder="Turniercode" autocomplete="off" autocapitalize="off"><button class="b pri" data-a="mcs">Öffnen</button></div>';
     return h+'</div>';
   }
-  h+=rang;
-  if(!M.runde)return rang?h:h+'<div class="card"><h2>Bitte warten</h2><p class="sub">Es ist noch keine Runde freigegeben. Diese Seite aktualisiert sich von selbst, sobald es weitergeht.</p></div>';
-  h+='<div class="card"><h2>Runde '+M.runde.r+' von '+M.runden+'</h2><p class="sub">Trage das Ergebnis deiner Bahn ein. Es zählt, sobald der Spielleiter es bestätigt hat. Hat sich jemand vertippt, einfach neu eintragen.</p></div>';
+  if(rang)return h+fin+rang;
+  if(!M.runde)return h+'<div class="card"><h2>Bitte warten</h2><p class="sub">Es ist noch keine Runde freigegeben. Diese Seite aktualisiert sich von selbst, sobald es weitergeht.</p></div>';
+  h+='<div class="card"><h2>Runde '+M.runde.r+(M.gesamt?' von '+M.gesamt:'')+'</h2><p class="sub">Trage das Ergebnis deiner Bahn ein. Es zählt, sobald der Spielleiter es bestätigt hat. Hat sich jemand vertippt, einfach neu eintragen.</p></div>';
   M.runde.groups.forEach(g=>{
     const dv=draft[g.bahn],c=g.ein||{};
     const va=dv?dv.a:(c.sa==null?'':c.sa),vb=dv?dv.b:(c.sb==null?'':c.sb);
